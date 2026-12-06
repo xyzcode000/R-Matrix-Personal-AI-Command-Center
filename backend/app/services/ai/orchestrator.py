@@ -16,6 +16,11 @@ from app.models.chat import Conversation, Message
 from app.repositories.auth import OwnerProfileRepository
 from app.repositories.chat import ConversationRepository, MessageRepository
 from app.services.ai.ollama_provider import OllamaProvider
+from app.services.memory.extractor import (
+    MAX_EXTRACTION_MESSAGES as MEMORY_EXTRACTION_MESSAGE_LIMIT,
+    extract_memory_candidates,
+)
+from app.services.memory.retrieval import build_memory_context
 
 logger = logging.getLogger("r_matrix.ai.orchestrator")
 
@@ -103,8 +108,18 @@ class ChatOrchestrator:
         history = await messages.get_recent_context(
             db_session, conversation.id, limit=CONTEXT_MESSAGE_LIMIT
         )
+
+        # Only approved, unexpired memory reaches the model; the retrieval
+        # service already filters for that and never raises.
+        system_prompt = await self._system_prompt(db_session)
+        memory_context = await build_memory_context(
+            owner_id, user_message, db_session
+        )
+        if memory_context:
+            system_prompt = f"{system_prompt}\n\n{memory_context}"
+
         ollama_messages: list[dict] = [
-            {"role": "system", "content": await self._system_prompt(db_session)}
+            {"role": "system", "content": system_prompt}
         ]
         for row in history:
             if row.role in ("user", "assistant"):
@@ -148,6 +163,8 @@ class ChatOrchestrator:
             conversation.model_name = result["model"]
         await db_session.commit()
 
+        await self._extract_memory(db_session, conversation.id, owner_id)
+
         return {
             "conversation_id": conversation.id,
             "message_id": assistant.id,
@@ -157,6 +174,47 @@ class ChatOrchestrator:
             "tool_calls": result["tool_calls"],
             "latency_ms": result["latency_ms"],
         }
+
+    async def _extract_memory(
+        self,
+        db_session: AsyncSession,
+        conversation_id: int,
+        owner_id: int,
+    ) -> None:
+        """Propose memory candidates for the turn that was just saved.
+
+        Best effort by design: any failure is logged and swallowed so a chat
+        turn can never fail because of memory extraction. Only ids and counts
+        are logged, never message or memory text.
+        """
+        try:
+            history = await MessageRepository().get_recent_context(
+                db_session,
+                conversation_id,
+                limit=MEMORY_EXTRACTION_MESSAGE_LIMIT,
+            )
+            payload = [
+                {"role": row.role, "content": row.content}
+                for row in history
+                if row.role in ("user", "assistant")
+            ]
+            created = await extract_memory_candidates(
+                conversation_id, payload, owner_id, db_session
+            )
+        except Exception as exc:  # noqa: BLE001 - never break the turn
+            logger.warning(
+                "Memory extraction trigger failed: conversation=%s error=%s",
+                conversation_id,
+                type(exc).__name__,
+            )
+            return
+
+        if created:
+            logger.info(
+                "Memory: %s candidate(s) extracted from conversation %s",
+                len(created),
+                conversation_id,
+            )
 
     async def _stream_turn(
         self,
@@ -206,3 +264,7 @@ class ChatOrchestrator:
             return
 
         yield "[DONE]"
+
+        # Runs after the final sentinel: the owner already has the answer, so a
+        # slow or failing extraction cannot delay or break it.
+        await self._extract_memory(db_session, conversation.id, owner_id)
