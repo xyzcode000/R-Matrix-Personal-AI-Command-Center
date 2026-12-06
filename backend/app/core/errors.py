@@ -4,6 +4,7 @@ import logging
 import uuid
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 logger = logging.getLogger("r_matrix.errors")
@@ -59,6 +60,12 @@ class ConflictError(RMatrixError):
     default_message = "The request conflicts with the current state."
 
 
+class RateLimitError(RMatrixError):
+    code = "rate_limited"
+    status_code = 429
+    default_message = "Too many requests. Try again later."
+
+
 class ServiceUnavailableError(RMatrixError):
     code = "service_unavailable"
     status_code = 503
@@ -101,6 +108,28 @@ def register_error_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_payload(exc.code, exc.message, correlation_id),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation_error_handler(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        # Keep every 4xx in the same envelope instead of FastAPI's {"detail": ...}.
+        correlation_id = str(uuid.uuid4())
+        logger.warning(
+            "%s %s -> 422 | request validation failed | correlation_id=%s",
+            request.method,
+            request.url.path,
+            correlation_id,
+        )
+        return JSONResponse(
+            status_code=422,
+            content=_error_payload(
+                "validation_error",
+                "The request could not be validated.",
+                correlation_id,
+            ),
         )
 
     @app.exception_handler(Exception)

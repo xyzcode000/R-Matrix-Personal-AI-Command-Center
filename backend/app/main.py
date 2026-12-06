@@ -8,10 +8,11 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.v1.auth import router as auth_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.db import get_db
+from app.db import async_session_factory
 
 settings = get_settings()
 configure_logging(settings.app_env)
@@ -40,6 +41,7 @@ app = FastAPI(
 )
 
 register_error_handlers(app)
+app.include_router(auth_router)
 
 
 @app.get("/health", include_in_schema=False)
@@ -54,7 +56,7 @@ async def health_simple():
 async def _database_status() -> str:
     """Cheap liveness probe; never raises."""
     try:
-        async with get_db() as session:
+        async with async_session_factory() as session:
             await session.execute(text("SELECT 1"))
         return "connected"
     except Exception as exc:  # noqa: BLE001 - health must never fail

@@ -17,6 +17,9 @@ dependencies = [
     "python-dotenv",
     "httpx",
     "argon2-cffi",
+    "passlib[argon2]",
+    "python-multipart",
+    "itsdangerous",
 ]
 
 [project.optional-dependencies]

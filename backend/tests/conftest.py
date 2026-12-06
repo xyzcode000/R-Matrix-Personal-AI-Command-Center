@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Iterator
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
+
+from app.core.rate_limit import login_limiter, otp_limiter
+from app.db import get_db
+from app.main import app
+from app.models import Base
+from app.services.auth.bootstrap import bootstrap_owner
+
+TEST_USERNAME = "owner"
+TEST_PASSWORD = "test-owner-password-2026"
+
+
+def make_engine(url: str) -> AsyncEngine:
+    # NullPool keeps every connection owned by the event loop that uses it,
+    # which matters because TestClient runs the app on its own loop.
+    return create_async_engine(
+        url,
+        connect_args={"check_same_thread": False},
+        poolclass=NullPool,
+    )
+
+
+@pytest.fixture
+def db_url(tmp_path) -> str:
+    return f"sqlite+aiosqlite:///{(tmp_path / 'auth_test.db').as_posix()}"
+
+
+@pytest.fixture
+def session_factory(db_url: str) -> Iterator[async_sessionmaker[AsyncSession]]:
+    setup_engine = make_engine(db_url)
+
+    async def _setup() -> None:
+        async with setup_engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        await setup_engine.dispose()
+
+    asyncio.run(_setup())
+
+    run_engine = make_engine(db_url)
+    factory = async_sessionmaker(run_engine, expire_on_commit=False, autoflush=False)
+    yield factory
+    asyncio.run(run_engine.dispose())
+
+
+@pytest.fixture
+def owner(session_factory: async_sessionmaker[AsyncSession]):
+    async def _bootstrap():
+        async with session_factory() as session:
+            return await bootstrap_owner(
+                session,
+                display_name="Test Owner",
+                username=TEST_USERNAME,
+                password=TEST_PASSWORD,
+                telegram_chat_id="",
+            )
+
+    return asyncio.run(_bootstrap())
+
+
+@pytest.fixture
+def client(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch,
+) -> Iterator[TestClient]:
+    from app.services.auth import auth_service as auth_service_module
+
+    # Tests must never call the real Telegram API.
+    monkeypatch.setattr(auth_service_module.settings, "telegram_bot_token", "")
+    monkeypatch.setattr(auth_service_module.settings, "telegram_owner_chat_id", "")
+    monkeypatch.setattr(auth_service_module.settings, "app_env", "development")
+
+    async def _override_get_db() -> AsyncIterator[AsyncSession]:
+        session = session_factory()
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    login_limiter.reset()
+    otp_limiter.reset()
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        login_limiter.reset()
+        otp_limiter.reset()

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -82,15 +81,23 @@ async_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
 logger.info("Database URL: %s", mask_database_url(DATABASE_URL))
 
 
-@asynccontextmanager
 async def get_db() -> AsyncIterator[AsyncSession]:
-    """Yield a session and always close it.
+    """Yield a session and always close it (FastAPI dependency generator).
+
+    This must stay a plain async generator function: FastAPI drives yield
+dependencies by iterating them, so an ``@asynccontextmanager`` wrapper raises
+    TypeError at request time.
 
     No tables are created here and nothing is committed: schema comes from the
-    models plus Alembic, transactions belong to the caller.
+    models plus Alembic, transactions belong to the caller. An exception rolls
+    the session back before it is closed, so a failed request cannot leave
+    partial writes pending on the connection.
     """
     session = async_session_factory()
     try:
         yield session
+    except Exception:
+        await session.rollback()
+        raise
     finally:
         await session.close()
