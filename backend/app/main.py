@@ -10,6 +10,7 @@ from sqlalchemy import text
 
 from app.api.v1.auth import router as auth_router
 from app.api.v1.chat import conversation_router, quick_router
+from app.api.v1.documents import router as documents_router
 from app.api.v1.memory import router as memory_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
@@ -48,6 +49,7 @@ app.include_router(auth_router)
 app.include_router(conversation_router)
 app.include_router(quick_router)
 app.include_router(memory_router)
+app.include_router(documents_router)
 
 
 @app.get("/health", include_in_schema=False)

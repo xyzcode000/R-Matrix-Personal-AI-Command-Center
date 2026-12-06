@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+import logging
+import mimetypes
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.v1.deps import require_auth
+from app.core.config import get_settings
+from app.core.errors import NotFoundError, RMatrixError, ValidationError
+from app.db import get_db
+from app.models.audit import AuditEvent
+from app.models.auth import Session
+from app.models.documents import Document
+from app.repositories.audit import AuditEventRepository
+from app.repositories.documents import DocumentChunkRepository, DocumentRepository
+from app.services.documents.processor import process_document
+from app.services.documents.retrieval import search_documents
+from app.services.documents.storage import delete_file, save_upload
+
+logger = logging.getLogger("r_matrix.api.documents")
+
+settings = get_settings()
+
+router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
+
+MAX_UPLOAD_BYTES = settings.max_file_size_mb * 1024 * 1024
+# libmagic needs only the header; sniffing a slice avoids copying whole files.
+MAGIC_SNIFF_BYTES = 4096
+DEFAULT_PAGE_LIMIT = 50
+MAX_CHUNKS_FOR_PAGE_MAP = 10_000
+GENERIC_MIME_TYPES = {
+    "",
+    "application/octet-stream",
+    "application/zip",
+    "application/x-zip-compressed",
+}
+
+
+class DocumentStateError(RMatrixError):
+    """A request that is valid but wrong for the document's current status."""
+
+    code = "invalid_document_state"
+    status_code = 400
+    default_message = "The document is not in a state that allows this action."
+
+
+class DocumentSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    document_id: int | None = None
+    limit: int = Field(default=5, ge=1, le=50)
+
+
+def _iso(value) -> str | None:
+    return f"{value.isoformat()}Z" if value is not None else None
+
+
+def _document_payload(document: Document) -> dict:
+    return {
+        "id": document.id,
+        "filename": document.filename,
+        "display_name": document.display_name,
+        "mime_type": document.mime_type,
+        "file_size": document.file_size,
+        "checksum": document.checksum,
+        "status": document.status,
+        "page_count": document.page_count,
+        "chunk_count": document.chunk_count,
+        "error_message": document.error_message,
+        "created_at": _iso(document.created_at),
+        "deleted_at": _iso(document.deleted_at),
+    }
+
+
+def _chunk_payload(chunk) -> dict:
+    return {
+        "id": chunk.id,
+        "document_id": chunk.document_id,
+        "page_number": chunk.page_number,
+        "chunk_index": chunk.chunk_index,
+        "content": chunk.content,
+        "char_count": chunk.char_count,
+        "section_hint": chunk.section_hint,
+        "index_status": chunk.index_status,
+    }
+
+
+def _detect_mime(filename: str, content: bytes) -> str:
+    """libmagic first, then the filename extension.
+
+    OOXML files are zip containers, so libmagic often reports
+    application/zip; in that case the extension is the better answer.
+    """
+    detected = ""
+    try:
+        import magic
+
+        detected = magic.from_buffer(content[:MAGIC_SNIFF_BYTES], mime=True) or ""
+    except Exception as exc:  # noqa: BLE001 - fall back to the filename
+        logger.warning("MIME detection failed: %s", type(exc).__name__)
+        detected = ""
+
+    guessed = (mimetypes.guess_type(filename or "")[0] or "").lower()
+    if detected.lower() in GENERIC_MIME_TYPES and guessed:
+        return guessed
+    return (detected or guessed or "application/octet-stream").lower()
+
+
+@router.post("/upload")
+async def upload_document(
+    file: UploadFile = File(...),
+    display_name: str | None = Form(default=None),
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    # Read one byte past the limit so an oversized file is rejected before any
+    # of it is written to disk.
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ValidationError(f"File exceeds {settings.max_file_size_mb}MB limit.")
+    if not content:
+        raise ValidationError("Uploaded file is empty.")
+
+    filename = Path((file.filename or "upload")).name
+    mime_type = _detect_mime(filename, content)
+
+    repository = DocumentRepository()
+    document = Document(
+        owner_id=auth.owner_id,
+        filename=filename,
+        display_name=(display_name or filename)[:255],
+        mime_type=mime_type,
+        file_size=len(content),
+        checksum="",
+        storage_path="",
+        status="uploaded",
+    )
+    await repository.create(db, document)
+    await db.commit()
+
+    try:
+        storage_path, checksum = await save_upload(
+            auth.owner_id, document.id, filename, content
+        )
+    except ValidationError:
+        # Nothing was written, so the placeholder row must not survive.
+        await repository.delete(db, document)
+        await db.commit()
+        raise
+
+    document.storage_path = str(storage_path)
+    document.checksum = checksum
+    await db.commit()
+
+    await process_document(document.id, auth.owner_id, db)
+    await db.refresh(document)
+
+    return {
+        "id": document.id,
+        "filename": document.filename,
+        "display_name": document.display_name,
+        "status": document.status,
+        "page_count": document.page_count,
+        "chunk_count": document.chunk_count,
+        "file_size": document.file_size,
+        "mime_type": document.mime_type,
+    }
+
+
+@router.get("")
+async def list_documents(
+    status: str | None = None,
+    limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    rows = await DocumentRepository().get_by_owner(
+        db, auth.owner_id, status=status, limit=limit, offset=offset
+    )
+    return [_document_payload(row) for row in rows]
+
+
+@router.get("/{document_id}")
+async def get_document(
+    document_id: int,
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    document = await DocumentRepository().get_by_id_and_owner(
+        db, document_id, auth.owner_id
+    )
+    if document is None:
+        raise NotFoundError("Document not found.")
+    return _document_payload(document)
+
+
+@router.get("/{document_id}/chunks")
+async def list_chunks(
+    document_id: int,
+    page: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=DEFAULT_PAGE_LIMIT, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    document = await DocumentRepository().get_by_id_and_owner(
+        db, document_id, auth.owner_id
+    )
+    if document is None:
+        raise NotFoundError("Document not found.")
+
+    repository = DocumentChunkRepository()
+    if page is not None:
+        rows = await repository.get_by_page(db, document_id, page)
+        rows = rows[offset : offset + limit]
+    else:
+        rows = await repository.get_by_document(
+            db, document_id, limit=limit, offset=offset
+        )
+    return [_chunk_payload(row) for row in rows]
+
+
+@router.get("/{document_id}/pages")
+async def list_pages(
+    document_id: int,
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    document = await DocumentRepository().get_by_id_and_owner(
+        db, document_id, auth.owner_id
+    )
+    if document is None:
+        raise NotFoundError("Document not found.")
+
+    rows = await DocumentChunkRepository().get_by_document(
+        db, document_id, limit=MAX_CHUNKS_FOR_PAGE_MAP
+    )
+    counts: dict[int | None, int] = {}
+    for row in rows:
+        counts[row.page_number] = counts.get(row.page_number, 0) + 1
+
+    return [
+        {"page": page_number, "chunk_count": counts[page_number]}
+        for page_number in sorted(counts, key=lambda value: (value is None, value or 0))
+    ]
+
+
+@router.post("/{document_id}/retry")
+async def retry_document(
+    document_id: int,
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    document = await DocumentRepository().get_by_id_and_owner(
+        db, document_id, auth.owner_id
+    )
+    if document is None:
+        raise NotFoundError("Document not found.")
+    if document.status != "failed":
+        raise DocumentStateError("Only a failed document can be retried.")
+
+    await process_document(document.id, auth.owner_id, db)
+    await db.refresh(document)
+    return _document_payload(document)
+
+
+@router.delete("/{document_id}")
+async def delete_document(
+    document_id: int,
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    repository = DocumentRepository()
+    document = await repository.get_by_id_and_owner(
+        db, document_id, auth.owner_id
+    )
+    if document is None:
+        raise NotFoundError("Document not found.")
+
+    storage_path = document.storage_path
+
+    await repository.soft_delete(db, document)
+    await DocumentChunkRepository().delete_by_document(db, document_id)
+    await db.commit()
+
+    # A missing file must not fail the request; the row is already gone.
+    if storage_path:
+        await delete_file(storage_path)
+
+    try:
+        await AuditEventRepository().create(
+            db,
+            AuditEvent(
+                actor=f"owner:{auth.owner_id}",
+                action="document_deleted",
+                resource=f"document:{document_id}",
+                outcome="success",
+            ),
+        )
+        await db.commit()
+    except Exception:  # noqa: BLE001
+        await db.rollback()
+        logger.warning("Audit event could not be written: action=document_deleted")
+
+    return {"deleted": True}
+
+
+@router.post("/search")
+async def search_document_chunks(
+    payload: DocumentSearchRequest,
+    auth: Session = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict]:
+    return await search_documents(
+        auth.owner_id,
+        payload.query,
+        db,
+        document_id=payload.document_id,
+        limit=payload.limit,
+    )

@@ -16,6 +16,7 @@ from app.models.chat import Conversation, Message
 from app.repositories.auth import OwnerProfileRepository
 from app.repositories.chat import ConversationRepository, MessageRepository
 from app.services.ai.ollama_provider import OllamaProvider
+from app.services.documents.retrieval import build_document_context
 from app.services.memory.extractor import (
     MAX_EXTRACTION_MESSAGES as MEMORY_EXTRACTION_MESSAGE_LIMIT,
     extract_memory_candidates,
@@ -117,6 +118,14 @@ class ChatOrchestrator:
         )
         if memory_context:
             system_prompt = f"{system_prompt}\n\n{memory_context}"
+
+        # Grounded excerpts from the owner's own documents, cited by page.
+        doc_context = await build_document_context(
+            owner_id, user_message, db_session
+        )
+        if doc_context:
+            system_prompt = f"{system_prompt}\n\n{doc_context}"
+        logger.debug("Document context injected=%s", bool(doc_context))
 
         ollama_messages: list[dict] = [
             {"role": "system", "content": system_prompt}

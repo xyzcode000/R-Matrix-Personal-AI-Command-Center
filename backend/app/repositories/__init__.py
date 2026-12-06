@@ -9,6 +9,7 @@ from app.repositories.auth import (
 )
 from app.repositories.base import BaseRepository
 from app.repositories.chat import ConversationRepository, MessageRepository
+from app.repositories.documents import DocumentChunkRepository, DocumentRepository
 from app.repositories.memory import MemoryRepository
 
 __all__ = [
@@ -16,6 +17,8 @@ __all__ = [
     "AuthIdentityRepository",
     "BaseRepository",
     "ConversationRepository",
+    "DocumentChunkRepository",
+    "DocumentRepository",
     "MemoryRepository",
     "MessageRepository",
     "OTPChallengeRepository",

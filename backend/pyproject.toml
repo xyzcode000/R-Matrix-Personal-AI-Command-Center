@@ -21,6 +21,13 @@ dependencies = [
     "passlib[argon2]",
     "python-multipart",
     "itsdangerous",
+    "pymupdf",
+    "python-docx",
+    "openpyxl",
+    "python-pptx",
+    "python-magic-bin; sys_platform == 'win32'",
+    "aiofiles",
+    "pillow",
 ]
 
 [project.optional-dependencies]
