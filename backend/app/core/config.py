@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+    )
+
+    # Application
+    app_env: str = "development"
+    app_host: str = "127.0.0.1"
+    app_port: int = 8000
+    secret_key: str
+    # NoDecode: keep the raw env string so the validator below can split it,
+    # instead of pydantic-settings trying (and failing) to JSON-decode it.
+    allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
+
+    # Database
+    database_url: str
+    file_storage_root: str = "./data/file_storage"
+
+    # Owner
+    owner_timezone: str = "Asia/Kolkata"
+
+    # Ollama
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3"
+
+    # Telegram (optional)
+    telegram_bot_token: str = ""
+    telegram_owner_chat_id: str = ""
+
+    # Tavily (optional)
+    tavily_api_key: str = ""
+
+    # SMTP (optional)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_pass: str = ""
+    smtp_sender: str = ""
+
+    # Limits
+    max_file_size_mb: int = 50
+    max_upload_pages: int = 500
+
+    @field_validator("allowed_origins", mode="before")
+    @classmethod
+    def split_allowed_origins(cls, v: object) -> object:
+        # Accept a plain comma-separated string from .env (not only JSON).
+        if isinstance(v, str) and not v.strip().startswith("["):
+            return [item.strip() for item in v.split(",") if item.strip()]
+        return v
+
+    @field_validator("secret_key")
+    @classmethod
+    def secret_key_must_not_be_empty(cls, v: str) -> str:
+        if not v or v.strip() == "":
+            raise ValueError(
+                "SECRET_KEY is required and must not be empty. "
+                "Set it in your .env file."
+            )
+        if len(v) < 32:
+            raise ValueError(
+                "SECRET_KEY must be at least 32 characters long."
+            )
+        return v
+
+    @field_validator("database_url")
+    @classmethod
+    def database_url_must_not_be_empty(cls, v: str) -> str:
+        if not v or v.strip() == "":
+            raise ValueError(
+                "DATABASE_URL is required. "
+                "Set it in your .env file."
+            )
+        return v
+
+
+def get_settings() -> Settings:
+    return Settings()
