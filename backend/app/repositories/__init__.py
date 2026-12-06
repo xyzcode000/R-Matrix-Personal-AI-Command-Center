@@ -8,11 +8,14 @@ from app.repositories.auth import (
     SessionRepository,
 )
 from app.repositories.base import BaseRepository
+from app.repositories.chat import ConversationRepository, MessageRepository
 
 __all__ = [
     "AuditEventRepository",
     "AuthIdentityRepository",
     "BaseRepository",
+    "ConversationRepository",
+    "MessageRepository",
     "OTPChallengeRepository",
     "OwnerProfileRepository",
     "SessionRepository",

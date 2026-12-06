@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +35,10 @@ from app.services.notifications.otp_delivery import send_otp_via_telegram
 logger = logging.getLogger("r_matrix.auth")
 
 settings = get_settings()
+
+# Every rejected credential check is padded to at least this long, so an
+# attacker cannot tell an unknown username from a wrong password by timing.
+MIN_CREDENTIAL_CHECK_SECONDS = 0.1
 
 
 class AuthService:
@@ -81,6 +86,12 @@ class AuthService:
                 outcome,
             )
 
+    async def _pad_credential_check(self, started: float) -> None:
+        """Sleep out the remainder of the minimum credential-check duration."""
+        remaining = MIN_CREDENTIAL_CHECK_SECONDS - (time.perf_counter() - started)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
     async def login_step1(
         self,
         db: AsyncSession,
@@ -89,10 +100,11 @@ class AuthService:
         device_hint: str | None = None,
     ) -> dict:
         """Verify credentials, then issue an OTP challenge."""
+        started = time.perf_counter()
         identity = await self.identities.get_by_username(db, username)
         if identity is None:
             # Equalise response time so usernames cannot be enumerated.
-            await asyncio.sleep(0.1)
+            await self._pad_credential_check(started)
             await self._record(
                 db,
                 "login_step1_rejected",
@@ -132,6 +144,7 @@ class AuthService:
                     utcnow_naive() + timedelta(seconds=LOCKOUT_DURATION_SECONDS),
                 )
                 await db.commit()
+                await self._pad_credential_check(started)
                 await self._record(
                     db,
                     "login_step1_rejected",
@@ -140,6 +153,7 @@ class AuthService:
                     detail="account_locked_after_failed_attempts",
                 )
             else:
+                await self._pad_credential_check(started)
                 await self._record(
                     db,
                     "login_step1_rejected",

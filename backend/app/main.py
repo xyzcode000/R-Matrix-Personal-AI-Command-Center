@@ -9,10 +9,12 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.v1.auth import router as auth_router
+from app.api.v1.chat import conversation_router, quick_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.db import async_session_factory
+from app.services.ai.ollama_provider import OllamaProvider
 
 settings = get_settings()
 configure_logging(settings.app_env)
@@ -42,6 +44,8 @@ app = FastAPI(
 
 register_error_handlers(app)
 app.include_router(auth_router)
+app.include_router(conversation_router)
+app.include_router(quick_router)
 
 
 @app.get("/health", include_in_schema=False)
@@ -66,6 +70,29 @@ async def _database_status() -> str:
         return "unavailable"
 
 
+async def _ollama_status() -> dict:
+    """Report Ollama reachability. Health must never 500 because of Ollama."""
+    provider = OllamaProvider()
+    try:
+        availability = await provider.check_availability()
+    except Exception:  # noqa: BLE001 - health must never fail
+        availability = {"available": False, "models": []}
+
+    ready = False
+    if availability.get("available"):
+        try:
+            ready = await provider.check_model_available(provider.default_model)
+        except Exception:  # noqa: BLE001
+            ready = False
+
+    return {
+        "available": bool(availability.get("available")),
+        "models": availability.get("models") or [],
+        "default_model": provider.default_model,
+        "default_model_ready": ready,
+    }
+
+
 @app.get("/api/v1/health")
 async def health_detailed():
     return JSONResponse({
@@ -74,4 +101,5 @@ async def health_detailed():
         "environment": settings.app_env,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "database": await _database_status(),
+        "ollama": await _ollama_status(),
     })

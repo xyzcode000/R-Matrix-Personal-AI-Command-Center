@@ -16,6 +16,7 @@ dependencies = [
     "alembic",
     "python-dotenv",
     "httpx",
+    "httpx-sse",
     "argon2-cffi",
     "passlib[argon2]",
     "python-multipart",

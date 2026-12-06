@@ -81,6 +81,16 @@ async_session_factory: async_sessionmaker[AsyncSession] = async_sessionmaker(
 logger.info("Database URL: %s", mask_database_url(DATABASE_URL))
 
 
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Session factory for work that outlives a single request.
+
+    FastAPI closes yield dependencies before a streaming body is consumed, so
+    an SSE handler cannot reuse get_db's session. Exposed as a dependency so
+    tests can override it the same way they override get_db.
+    """
+    return async_session_factory
+
+
 async def get_db() -> AsyncIterator[AsyncSession]:
     """Yield a session and always close it (FastAPI dependency generator).
 

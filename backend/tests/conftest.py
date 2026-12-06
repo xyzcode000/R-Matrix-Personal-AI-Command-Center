@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from app.core.rate_limit import login_limiter, otp_limiter
-from app.db import get_db
+from app.db import get_db, get_session_factory
 from app.main import app
 from app.models import Base
 from app.services.auth.bootstrap import bootstrap_owner
@@ -93,6 +93,8 @@ def client(
             await session.close()
 
     app.dependency_overrides[get_db] = _override_get_db
+    # Streaming routes open their own session from this factory.
+    app.dependency_overrides[get_session_factory] = lambda: session_factory
     login_limiter.reset()
     otp_limiter.reset()
     try:
@@ -100,5 +102,6 @@ def client(
             yield test_client
     finally:
         app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_session_factory, None)
         login_limiter.reset()
         otp_limiter.reset()
