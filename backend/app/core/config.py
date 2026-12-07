@@ -37,8 +37,10 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_owner_chat_id: str = ""
 
-    # Tavily (optional)
+    # Tavily (optional; web research is BLOCKED without a key)
     tavily_api_key: str = ""
+    tavily_base_url: str = "https://api.tavily.com"
+    research_timeout_seconds: float = 20.0
 
     # SMTP (optional)
     smtp_host: str = ""

@@ -6,6 +6,7 @@ from app.models.base import Base, PKMixin, TimestampMixin
 from app.models.chat import Conversation, Message
 from app.models.documents import Document, DocumentChunk
 from app.models.memory import MemoryItem
+from app.models.research import ResearchQuery, ResearchResult
 
 __all__ = [
     "AuditEvent",
@@ -19,6 +20,8 @@ __all__ = [
     "OTPChallenge",
     "OwnerProfile",
     "PKMixin",
+    "ResearchQuery",
+    "ResearchResult",
     "Session",
     "TimestampMixin",
 ]
