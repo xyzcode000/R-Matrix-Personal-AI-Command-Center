@@ -7,6 +7,7 @@ from app.models.chat import Conversation, Message
 from app.models.documents import Document, DocumentChunk
 from app.models.memory import MemoryItem
 from app.models.research import ResearchQuery, ResearchResult
+from app.models.work import Job, Project, Task, TaskEvent
 
 __all__ = [
     "AuditEvent",
@@ -15,13 +16,17 @@ __all__ = [
     "Conversation",
     "Document",
     "DocumentChunk",
+    "Job",
     "MemoryItem",
     "Message",
     "OTPChallenge",
     "OwnerProfile",
     "PKMixin",
+    "Project",
     "ResearchQuery",
     "ResearchResult",
     "Session",
+    "Task",
+    "TaskEvent",
     "TimestampMixin",
 ]

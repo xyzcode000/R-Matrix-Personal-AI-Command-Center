@@ -49,6 +49,14 @@ class Settings(BaseSettings):
     smtp_pass: str = ""
     smtp_sender: str = ""
 
+    # Durable background jobs (M7). The queue lives in the jobs table; these
+    # only control how often the worker looks at it.
+    job_poll_interval_seconds: int = 30
+    job_batch_size: int = 50
+
+    # Where task reminders are emailed; empty keeps them as DEV ONLY logs.
+    reminder_email: str = ""
+
     # Limits
     max_file_size_mb: int = 50
     max_upload_pages: int = 500

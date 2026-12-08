@@ -28,6 +28,7 @@ dependencies = [
     "python-magic-bin; sys_platform == 'win32'",
     "aiofiles",
     "pillow",
+    "apscheduler>=3.10,<4.0",
 ]
 
 [project.optional-dependencies]

@@ -13,11 +13,13 @@ from app.api.v1.chat import conversation_router, quick_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.memory import router as memory_router
 from app.api.v1.research import router as research_router
+from app.api.v1.work import router as work_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.db import async_session_factory
+from app.db import async_session_factory, get_session_factory
 from app.services.ai.ollama_provider import OllamaProvider
+from app.workers.job_runner import JobWorker
 
 settings = get_settings()
 configure_logging(settings.app_env)
@@ -26,14 +28,34 @@ logger = logging.getLogger("r_matrix")
 VERSION = "0.1.0"
 
 
+def _worker_session_factory():
+    """The session factory the job worker should use.
+
+    Tests replace ``get_session_factory`` through dependency overrides, so the
+    worker must resolve it the same way instead of binding the global factory:
+    otherwise it would poll the real database during a test run.
+    """
+    override = app.dependency_overrides.get(get_session_factory)
+    if override is not None:
+        return override()
+    return get_session_factory()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(
         f"R Matrix starting — env={settings.app_env} "
         f"version={VERSION}"
     )
-    yield
-    logger.info("R Matrix shutting down cleanly.")
+    # The queue is the jobs table, so starting or stopping this worker never
+    # loses queued work: a restart finds the same pending rows.
+    worker = JobWorker(_worker_session_factory())
+    worker.start()
+    try:
+        yield
+    finally:
+        worker.stop()
+        logger.info("R Matrix shutting down cleanly.")
 
 
 app = FastAPI(
@@ -52,6 +74,7 @@ app.include_router(quick_router)
 app.include_router(memory_router)
 app.include_router(documents_router)
 app.include_router(research_router)
+app.include_router(work_router)
 
 
 @app.get("/health", include_in_schema=False)

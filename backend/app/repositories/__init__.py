@@ -15,6 +15,12 @@ from app.repositories.research import (
     ResearchQueryRepository,
     ResearchResultRepository,
 )
+from app.repositories.work import (
+    JobRepository,
+    ProjectRepository,
+    TaskEventRepository,
+    TaskRepository,
+)
 
 __all__ = [
     "AuditEventRepository",
@@ -23,11 +29,15 @@ __all__ = [
     "ConversationRepository",
     "DocumentChunkRepository",
     "DocumentRepository",
+    "JobRepository",
     "MemoryRepository",
     "MessageRepository",
     "OTPChallengeRepository",
     "OwnerProfileRepository",
+    "ProjectRepository",
     "ResearchQueryRepository",
     "ResearchResultRepository",
     "SessionRepository",
+    "TaskEventRepository",
+    "TaskRepository",
 ]
