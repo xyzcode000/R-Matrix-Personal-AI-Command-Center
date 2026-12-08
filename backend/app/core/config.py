@@ -36,6 +36,12 @@ class Settings(BaseSettings):
     # Telegram (optional)
     telegram_bot_token: str = ""
     telegram_owner_chat_id: str = ""
+    # Remote commands (M8). The owner's Telegram user id is preferred over the
+    # chat id when both are set; see app/services/remote/telegram_handler.py.
+    telegram_owner_user_id: str = ""
+    # Shared secret Telegram sends back in X-Telegram-Bot-Api-Secret-Token.
+    # Empty means the webhook refuses every request instead of trusting them.
+    telegram_webhook_secret: str = ""
 
     # Tavily (optional; web research is BLOCKED without a key)
     tavily_api_key: str = ""

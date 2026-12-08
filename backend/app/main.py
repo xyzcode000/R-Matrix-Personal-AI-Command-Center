@@ -8,11 +8,13 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.v1.agents import router as agents_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.chat import conversation_router, quick_router
 from app.api.v1.documents import router as documents_router
 from app.api.v1.memory import router as memory_router
 from app.api.v1.research import router as research_router
+from app.api.v1.telegram import router as telegram_router
 from app.api.v1.work import router as work_router
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
@@ -75,6 +77,8 @@ app.include_router(memory_router)
 app.include_router(documents_router)
 app.include_router(research_router)
 app.include_router(work_router)
+app.include_router(agents_router)
+app.include_router(telegram_router)
 
 
 @app.get("/health", include_in_schema=False)

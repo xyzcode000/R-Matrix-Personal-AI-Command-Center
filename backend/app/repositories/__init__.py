@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.repositories.agents import AgentRunRepository, TelegramCommandRepository
 from app.repositories.audit import AuditEventRepository
 from app.repositories.auth import (
     AuthIdentityRepository,
@@ -23,6 +24,7 @@ from app.repositories.work import (
 )
 
 __all__ = [
+    "AgentRunRepository",
     "AuditEventRepository",
     "AuthIdentityRepository",
     "BaseRepository",
@@ -40,4 +42,5 @@ __all__ = [
     "SessionRepository",
     "TaskEventRepository",
     "TaskRepository",
+    "TelegramCommandRepository",
 ]

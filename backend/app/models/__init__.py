@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from app.models.agents import AgentRun, TelegramCommand
 from app.models.audit import AuditEvent
 from app.models.auth import AuthIdentity, OTPChallenge, OwnerProfile, Session
 from app.models.base import Base, PKMixin, TimestampMixin
@@ -10,6 +11,7 @@ from app.models.research import ResearchQuery, ResearchResult
 from app.models.work import Job, Project, Task, TaskEvent
 
 __all__ = [
+    "AgentRun",
     "AuditEvent",
     "AuthIdentity",
     "Base",
@@ -28,5 +30,6 @@ __all__ = [
     "Session",
     "Task",
     "TaskEvent",
+    "TelegramCommand",
     "TimestampMixin",
 ]
