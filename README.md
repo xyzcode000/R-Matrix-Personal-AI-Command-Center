@@ -1,7 +1,8 @@
-# R Matrix Personal AI Command Center
+# R-Matrix-Personal-AI-Command-Center
 
 One central AI that connects your documents, conversations, projects, local models, cloud AI and automations.
 
+> R Matrix Personal AI Command Center
 > Private, owner-controlled personal AI command center.  
 > One Intelligence. Your Entire Digital World.
 
