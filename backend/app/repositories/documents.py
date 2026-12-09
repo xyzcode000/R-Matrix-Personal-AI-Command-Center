@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import utcnow_naive
-from app.models.documents import Document, DocumentChunk
+from app.models.documents import ChunkEmbedding, Document, DocumentChunk
 from app.repositories.base import BaseRepository
 
 
@@ -178,3 +178,180 @@ class DocumentChunkRepository(BaseRepository[DocumentChunk]):
     ) -> None:
         chunk.index_status = "indexed"
         await session.flush()
+
+    async def get_live_by_owner(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        document_id: int | None = None,
+        limit: int = 5000,
+    ) -> list[DocumentChunk]:
+        """Indexed chunks of live documents, in document order."""
+        statement = (
+            select(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.owner_id == owner_id,
+                DocumentChunk.index_status == "indexed",
+                Document.deleted_at.is_(None),
+            )
+        )
+        if document_id is not None:
+            statement = statement.where(DocumentChunk.document_id == document_id)
+        statement = statement.order_by(
+            DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc()
+        ).limit(limit)
+        result = await session.execute(statement)
+        return list(result.scalars().all())
+
+    async def ocr_flags_by_document(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        document_ids: list[int],
+    ) -> dict[int, bool | None]:
+        """Per document: True if any chunk is OCR, None if all are unknown."""
+        if not document_ids:
+            return {}
+
+        statement = (
+            select(
+                DocumentChunk.document_id,
+                func.count(DocumentChunk.id),
+                func.sum(
+                    case((DocumentChunk.from_ocr.is_(True), 1), else_=0)
+                ),
+                func.sum(
+                    case((DocumentChunk.from_ocr.is_(None), 1), else_=0)
+                ),
+            )
+            .where(
+                DocumentChunk.owner_id == owner_id,
+                DocumentChunk.document_id.in_(document_ids),
+            )
+            .group_by(DocumentChunk.document_id)
+        )
+        result = await session.execute(statement)
+        flags: dict[int, bool | None] = {}
+        for document_id, total, ocr_count, unknown_count in result.all():
+            if int(unknown_count or 0) == int(total or 0):
+                flags[int(document_id)] = None
+            else:
+                flags[int(document_id)] = bool(ocr_count and int(ocr_count) > 0)
+        return flags
+
+
+class ChunkEmbeddingRepository(BaseRepository[ChunkEmbedding]):
+    """Vectors for chunks, one per chunk per model."""
+
+    def __init__(self) -> None:
+        super().__init__(ChunkEmbedding)
+
+    async def get_by_chunk_ids(
+        self,
+        session: AsyncSession,
+        chunk_ids: list[int],
+        model: str,
+    ) -> dict[int, ChunkEmbedding]:
+        if not chunk_ids:
+            return {}
+        statement = select(ChunkEmbedding).where(
+            ChunkEmbedding.chunk_id.in_(chunk_ids),
+            ChunkEmbedding.model == model,
+        )
+        result = await session.execute(statement)
+        return {row.chunk_id: row for row in result.scalars().all()}
+
+    async def upsert(
+        self,
+        session: AsyncSession,
+        chunk_id: int,
+        owner_id: int,
+        model: str,
+        dim: int,
+        vector: bytes,
+    ) -> None:
+        """Insert or replace the vector for one chunk and model."""
+        existing = await self.get_by_chunk_ids(session, [chunk_id], model)
+        row = existing.get(chunk_id)
+        if row is None:
+            await self.create(
+                session,
+                ChunkEmbedding(
+                    chunk_id=chunk_id,
+                    owner_id=owner_id,
+                    model=model,
+                    dim=dim,
+                    vector=vector,
+                ),
+            )
+            return
+        row.owner_id = owner_id
+        row.dim = dim
+        row.vector = vector
+        await session.flush()
+
+    async def list_owner_vectors(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        model: str,
+        document_ids: list[int] | None = None,
+        limit: int = 5000,
+    ) -> list[tuple[ChunkEmbedding, DocumentChunk]]:
+        """Vectors joined to their chunk, for live documents only."""
+        statement = (
+            select(ChunkEmbedding, DocumentChunk)
+            .join(DocumentChunk, DocumentChunk.id == ChunkEmbedding.chunk_id)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                ChunkEmbedding.owner_id == owner_id,
+                ChunkEmbedding.model == model,
+                DocumentChunk.index_status == "indexed",
+                Document.deleted_at.is_(None),
+            )
+        )
+        if document_ids:
+            statement = statement.where(DocumentChunk.document_id.in_(document_ids))
+        statement = statement.limit(limit)
+        result = await session.execute(statement)
+        return [(row[0], row[1]) for row in result.all()]
+
+    async def count_by_document(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        model: str,
+        document_ids: list[int],
+    ) -> dict[int, int]:
+        """How many chunks of each document have a vector for this model."""
+        if not document_ids:
+            return {}
+        statement = (
+            select(DocumentChunk.document_id, func.count(ChunkEmbedding.id))
+            .join(ChunkEmbedding, ChunkEmbedding.chunk_id == DocumentChunk.id)
+            .where(
+                ChunkEmbedding.owner_id == owner_id,
+                ChunkEmbedding.model == model,
+                DocumentChunk.document_id.in_(document_ids),
+            )
+            .group_by(DocumentChunk.document_id)
+        )
+        result = await session.execute(statement)
+        return {int(row[0]): int(row[1] or 0) for row in result.all()}
+
+    async def delete_by_document(
+        self,
+        session: AsyncSession,
+        document_id: int,
+    ) -> int:
+        """Drop every vector whose chunk belongs to this document."""
+        chunk_ids = select(DocumentChunk.id).where(
+            DocumentChunk.document_id == document_id
+        )
+        statement = delete(ChunkEmbedding).where(
+            ChunkEmbedding.chunk_id.in_(chunk_ids)
+        )
+        result = await session.execute(statement)
+        await session.flush()
+        return int(result.rowcount or 0)

@@ -65,7 +65,12 @@ def chunk_pages(
     document_id: int,
     owner_id: int,
 ) -> list[DocumentChunk]:
-    """Turn extracted pages into unsaved DocumentChunk objects."""
+    """Turn extracted pages into unsaved DocumentChunk objects.
+
+    An extractor may set ``ocr: True`` on a page it had to read through OCR;
+    that flag is copied onto every chunk of the page so the vault can say which
+    text came from a scan.
+    """
     chunks: list[DocumentChunk] = []
     global_index = 0
 
@@ -73,6 +78,10 @@ def chunk_pages(
         text = (page.get("text") or "").strip()
         if not text:
             continue
+
+        from_ocr = page.get("ocr")
+        if not isinstance(from_ocr, bool):
+            from_ocr = None
 
         for piece in split_text(text):
             chunks.append(
@@ -85,6 +94,7 @@ def chunk_pages(
                     char_count=len(piece),
                     section_hint=page.get("section_hint"),
                     index_status="pending",
+                    from_ocr=from_ocr,
                 )
             )
             global_index += 1

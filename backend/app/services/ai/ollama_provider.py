@@ -14,6 +14,10 @@ logger = logging.getLogger("r_matrix.ai.ollama")
 
 settings = get_settings()
 
+# Ollama accepts a list of inputs per call; small batches keep one bad text
+# from costing a whole document.
+EMBED_BATCH_SIZE = 16
+
 
 class OllamaProvider:
     """The only module that talks to Ollama directly.
@@ -134,6 +138,101 @@ class OllamaProvider:
             "completion_tokens": int(data.get("eval_count") or 0),
             "latency_ms": latency_ms,
         }
+
+    async def embed(
+        self,
+        texts: list[str],
+        model: str | None = None,
+        timeout: float = 120.0,
+    ) -> list[list[float]]:
+        """Vectors for a batch of texts, in the same order.
+
+        Ollama's /api/embed accepts a list, so texts are sent in batches of
+        EMBED_BATCH_SIZE. Text is never logged: only the model, count and
+        latency. Failures raise ServiceUnavailableError, like generate().
+        """
+        if not texts:
+            return []
+
+        model_name = model or settings.embedding_model
+        vectors: list[list[float]] = []
+
+        for start in range(0, len(texts), EMBED_BATCH_SIZE):
+            batch = texts[start : start + EMBED_BATCH_SIZE]
+            payload = {"model": model_name, "input": batch}
+
+            started = time.perf_counter()
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(
+                        f"{self.base_url}/api/embed", json=payload
+                    )
+            except httpx.TimeoutException as exc:
+                logger.warning("Ollama embed timed out: model=%s", model_name)
+                raise ServiceUnavailableError("Ollama embedding request timed out.") from exc
+            except httpx.HTTPError as exc:
+                logger.warning("Ollama embed unreachable: %s", type(exc).__name__)
+                raise ServiceUnavailableError("Ollama is not reachable.") from exc
+
+            latency_ms = int((time.perf_counter() - started) * 1000)
+
+            if response.status_code == 404:
+                raise ServiceUnavailableError(
+                    f"Embedding model '{model_name}' not available in Ollama."
+                )
+            if response.status_code >= 400:
+                logger.warning(
+                    "Ollama embed HTTP %s: model=%s",
+                    response.status_code,
+                    model_name,
+                )
+                raise ServiceUnavailableError("Ollama returned an error.")
+
+            try:
+                data = response.json()
+            except ValueError as exc:
+                logger.warning(
+                    "Ollama embed returned unparsable JSON: model=%s", model_name
+                )
+                raise ServiceUnavailableError(
+                    "Ollama returned an unreadable response."
+                ) from exc
+
+            if data.get("error"):
+                raise ServiceUnavailableError(
+                    f"Embedding model '{model_name}' not available in Ollama."
+                )
+
+            batch_vectors = data.get("embeddings") or []
+            if len(batch_vectors) != len(batch):
+                logger.warning(
+                    "Ollama embed count mismatch: model=%s expected=%s got=%s",
+                    model_name,
+                    len(batch),
+                    len(batch_vectors),
+                )
+                raise ServiceUnavailableError(
+                    "Ollama returned the wrong number of embeddings."
+                )
+
+            vectors.extend([list(vector) for vector in batch_vectors])
+            logger.info(
+                "Ollama embed: model=%s count=%s dim=%s latency_ms=%s",
+                model_name,
+                len(batch),
+                len(batch_vectors[0]) if batch_vectors else 0,
+                latency_ms,
+            )
+
+        return vectors
+
+    async def check_embedding_available(self) -> bool:
+        """True when the configured embedding model is pulled and usable."""
+        try:
+            vectors = await self.embed(["ping"], timeout=15.0)
+        except Exception:  # noqa: BLE001 - a health check never raises
+            return False
+        return bool(vectors and vectors[0])
 
     async def stream(
         self,

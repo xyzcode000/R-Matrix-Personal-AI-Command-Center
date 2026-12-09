@@ -10,7 +10,11 @@ from app.repositories.auth import (
 )
 from app.repositories.base import BaseRepository
 from app.repositories.chat import ConversationRepository, MessageRepository
-from app.repositories.documents import DocumentChunkRepository, DocumentRepository
+from app.repositories.documents import (
+    ChunkEmbeddingRepository,
+    DocumentChunkRepository,
+    DocumentRepository,
+)
 from app.repositories.memory import MemoryRepository
 from app.repositories.research import (
     ResearchQueryRepository,
@@ -28,6 +32,7 @@ __all__ = [
     "AuditEventRepository",
     "AuthIdentityRepository",
     "BaseRepository",
+    "ChunkEmbeddingRepository",
     "ConversationRepository",
     "DocumentChunkRepository",
     "DocumentRepository",

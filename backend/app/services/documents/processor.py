@@ -7,9 +7,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.audit import AuditEvent
 from app.repositories.audit import AuditEventRepository
-from app.repositories.documents import DocumentChunkRepository, DocumentRepository
+from app.repositories.documents import (
+    ChunkEmbeddingRepository,
+    DocumentChunkRepository,
+    DocumentRepository,
+)
 from app.services.documents.chunker import chunk_pages
 from app.services.documents.extractors import get_extractor
+from app.services.documents.indexing import index_chunks
 
 logger = logging.getLogger("r_matrix.documents.processor")
 
@@ -92,10 +97,16 @@ async def process_document(
                 await db_session.commit()
         await db_session.commit()
 
-        # Indexing for M5 means "persisted and searchable"; vector indexing is later.
         for chunk in chunks:
             await chunk_repository.mark_indexed(db_session, chunk)
         await db_session.commit()
+
+        # Keyword search works from here on. Vectors are a best-effort upgrade:
+        # an offline Ollama or a missing model leaves the document "ready" and
+        # the API reports semantic_index="pending".
+        await index_chunks(
+            db_session, owner_id, document.display_name, chunks
+        )
 
         page_count = max((page.get("page") or 0) for page in pages) or 1
         await documents.mark_ready(
@@ -125,6 +136,10 @@ async def process_document(
         # Drop anything a partially committed batch left behind so a retry
         # cannot produce duplicate chunks.
         try:
+            # Vectors first: their delete finds chunks through a subquery.
+            await ChunkEmbeddingRepository().delete_by_document(
+                db_session, document_id
+            )
             await DocumentChunkRepository().delete_by_document(
                 db_session, document_id
             )

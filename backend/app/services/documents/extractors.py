@@ -132,12 +132,21 @@ def extract_pdf(file_path: Path) -> list[dict]:
                     type(exc).__name__,
                 )
 
+            used_ocr = False
             if len(text) < MIN_DIGITAL_TEXT_CHARS:
                 ocr_text = _ocr_pdf_page(page, page_number)
                 if len(ocr_text) > len(text):
                     text = ocr_text
+                    used_ocr = True
 
-            pages.append({"page": page_number, "text": text, "section_hint": None})
+            pages.append(
+                {
+                    "page": page_number,
+                    "text": text,
+                    "section_hint": None,
+                    "ocr": used_ocr,
+                }
+            )
     except Exception as exc:  # noqa: BLE001 - return whatever was extracted
         logger.warning("PDF extraction failed: %s", type(exc).__name__)
     finally:
@@ -163,7 +172,7 @@ def extract_docx(file_path: Path) -> list[dict]:
                 break
 
         text = _clean_text("\n".join(paragraphs))
-        return [{"page": 1, "text": text, "section_hint": heading}]
+        return [{"page": 1, "text": text, "section_hint": heading, "ocr": False}]
     except Exception as exc:  # noqa: BLE001
         logger.warning("DOCX extraction failed: %s", type(exc).__name__)
         return []
@@ -191,6 +200,7 @@ def extract_xlsx(file_path: Path) -> list[dict]:
                         "page": page_number,
                         "text": text,
                         "section_hint": (sheet.title or "")[:200] or None,
+                        "ocr": False,
                     }
                 )
         finally:
@@ -222,6 +232,7 @@ def extract_pptx(file_path: Path) -> list[dict]:
                         if texts
                         else None
                     ),
+                    "ocr": False,
                 }
             )
     except Exception as exc:  # noqa: BLE001
@@ -237,7 +248,9 @@ def extract_text(file_path: Path) -> list[dict]:
             decoded = raw.decode("utf-8")
         except UnicodeDecodeError:
             decoded = raw.decode("latin-1", errors="replace")
-        return [{"page": 1, "text": _clean_text(decoded), "section_hint": None}]
+        return [
+            {"page": 1, "text": _clean_text(decoded), "section_hint": None, "ocr": False}
+        ]
     except Exception as exc:  # noqa: BLE001
         logger.warning("Text extraction failed: %s", type(exc).__name__)
         return []
@@ -247,19 +260,21 @@ def extract_image(file_path: Path) -> list[dict]:
     """OCR a standalone image; empty text when Tesseract is unavailable."""
     if find_tesseract() is None:
         logger.warning("Image OCR skipped: Tesseract is not installed or on PATH.")
-        return [{"page": 1, "text": "", "section_hint": None}]
+        return [{"page": 1, "text": "", "section_hint": None, "ocr": True}]
 
     try:
+        # An image has no text layer, so whatever comes out is OCR output.
         return [
             {
                 "page": 1,
                 "text": _clean_text(_run_ocr(Path(file_path))),
                 "section_hint": None,
+                "ocr": True,
             }
         ]
     except Exception as exc:  # noqa: BLE001
         logger.warning("Image extraction failed: %s", type(exc).__name__)
-        return [{"page": 1, "text": "", "section_hint": None}]
+        return [{"page": 1, "text": "", "section_hint": None, "ocr": True}]
 
 
 MIME_TO_EXTRACTOR: dict[str, Callable[[Path], list[dict]]] = {

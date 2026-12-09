@@ -922,6 +922,7 @@ async def test_search_documents_returns_named_citations(
     assert results[0]["document_name"] == "Vault notes"
     assert results[0]["chunk_id"] == chunk.id
     assert results[0]["page_number"] == 1
+    # M9.5 added from_ocr and match_type; the rest of the shape is unchanged.
     assert set(results[0]) == {
         "chunk_id",
         "document_id",
@@ -931,6 +932,8 @@ async def test_search_documents_returns_named_citations(
         "content",
         "section_hint",
         "score",
+        "from_ocr",
+        "match_type",
     }
 
 

@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3"
 
+    # Document search (M9.5). Embeddings give meaning-based retrieval; the
+    # score floor keeps unrelated chunks out of the prompt.
+    embedding_model: str = "nomic-embed-text"
+    semantic_min_score: float = 0.35
+    retrieval_top_k: int = 8
+
     # Telegram (optional)
     telegram_bot_token: str = ""
     telegram_owner_chat_id: str = ""

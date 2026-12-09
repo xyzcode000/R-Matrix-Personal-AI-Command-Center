@@ -3,10 +3,12 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
 )
@@ -85,3 +87,34 @@ class DocumentChunk(Base, PKMixin, TimestampMixin):
     index_status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="pending"
     )
+    # True when this chunk came from OCR rather than embedded text.
+    # None means the extractor could not say (documents indexed before M9.5).
+    from_ocr: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+
+
+class ChunkEmbedding(Base, PKMixin, TimestampMixin):
+    """One chunk's vector for one embedding model, stored as raw float32.
+
+    Vectors live in SQLite instead of a separate vector service: one owner and
+    a few thousand chunks make a brute-force cosine scan cheap.
+    """
+
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        # One vector per chunk per model, so a model change never mixes spaces.
+        Index("ix_chunk_embeddings_chunk_model", "chunk_id", "model", unique=True),
+        Index("ix_chunk_embeddings_owner_model", "owner_id", "model"),
+    )
+
+    chunk_id: Mapped[int] = mapped_column(
+        ForeignKey("document_chunks.id"),
+        nullable=False,
+    )
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("owner_profiles.id"),
+        nullable=False,
+    )
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    dim: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Little-endian float32 values, dim * 4 bytes long.
+    vector: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)

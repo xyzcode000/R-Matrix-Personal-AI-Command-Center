@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+from app.core.errors import ServiceUnavailableError
 from app.core.rate_limit import login_limiter, otp_limiter
 from app.db import get_db, get_session_factory
 from app.main import app
@@ -21,6 +22,24 @@ from app.services.auth.bootstrap import bootstrap_owner
 
 TEST_USERNAME = "owner"
 TEST_PASSWORD = "test-owner-password-2026"
+
+
+@pytest.fixture(autouse=True)
+def offline_embeddings(monkeypatch):
+    """No test may call Ollama for embeddings.
+
+    Without this, a running Ollama would make every upload depend on a real
+    model and slow the suite down. Tests that need vectors patch embed()
+    again themselves, inside the test body, which wins over this stub.
+    """
+    from app.services.ai.ollama_provider import OllamaProvider
+
+    async def _unavailable(
+        self, texts, model=None, timeout=120.0
+    ) -> list[list[float]]:
+        raise ServiceUnavailableError("Embeddings are disabled in tests.")
+
+    monkeypatch.setattr(OllamaProvider, "embed", _unavailable)
 
 
 def make_engine(url: str) -> AsyncEngine:

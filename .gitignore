@@ -27,3 +27,6 @@ Thumbs.db
 htmlcov/
 .coverage
 backups/
+
+# Local verification logs from milestone runs
+m9_final_regression.log
