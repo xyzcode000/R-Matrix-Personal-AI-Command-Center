@@ -4,10 +4,11 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.browser_security import csrf_token
 from app.core.config import get_settings
 from app.core.errors import AuthenticationError, RateLimitError
 from app.core.rate_limit import login_limiter, otp_limiter
-from app.core.security import SESSION_EXPIRY_SECONDS
+from app.core.security import SESSION_COOKIE_NAME, SESSION_EXPIRY_SECONDS
 from app.db import get_db
 from app.services.auth.auth_service import AuthService
 
@@ -15,7 +16,7 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 settings = get_settings()
 
-COOKIE_NAME = "r_matrix_session"
+COOKIE_NAME = SESSION_COOKIE_NAME
 
 
 class LoginRequest(BaseModel):
@@ -82,7 +83,14 @@ async def verify_otp(
         max_age=SESSION_EXPIRY_SECONDS,
         path="/",
     )
-    return {"authenticated": True, "expires_at": result["expires_at"]}
+    # The browser needs this token to send back in X-CSRF-Token on every write.
+    # It is derived from the session token, so it never leaves this response
+    # unless the client chooses to keep it in memory.
+    return {
+        "authenticated": True,
+        "expires_at": result["expires_at"],
+        "csrf_token": csrf_token(settings.secret_key, result["session_token"]),
+    }
 
 
 @router.post("/logout")
@@ -117,4 +125,6 @@ async def session_status(
         "valid": True,
         "owner_id": session_obj.owner_id,
         "expires_at": session_obj.expires_at.isoformat() + "Z",
+        # Returned again so a reloaded page can rebuild its write requests.
+        "csrf_token": csrf_token(settings.secret_key, token),
     }

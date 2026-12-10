@@ -1,7 +1,8 @@
 # R Matrix — Feature Inventory
 
-Honest status of every feature built in M1–M8, as reviewed in M9
-(2026-12-08, re-run 2026-12-09). Status vocabulary is limited to four values:
+Honest status of every feature built in M1–M9.6, as reviewed in M9
+(2026-12-08, re-run 2026-12-09) and extended in M9.6 with a live check on
+2026-12-10. Status vocabulary is limited to four values:
 
 - **VERIFIED** — exercised end-to-end and observed working (real HTTP response,
   real database row, or real provider reply).
@@ -26,7 +27,9 @@ be checked.
 | SQLite database via async SQLAlchemy + Alembic | VERIFIED | `alembic current` = `9786c43ca579 (head)`; 19 tables present |
 | Structured error envelope `{error: {code, message, correlation_id}}` | VERIFIED | Observed live for 401, 404, 422, 429 and 503; no FastAPI `{"detail": ...}` leaks |
 | Structured logging with content redaction | VERIFIED | Server log shows ids, counts, filenames, sizes, checksum prefixes; no message text, tokens or file content |
-| CORS middleware for a browser client | INCOMPLETE | `ALLOWED_ORIGINS` is configured but `CORSMiddleware` is never added in `app/main.py`. Blocks the M10 frontend until fixed |
+| CORS middleware for a browser client | VERIFIED | `CORSMiddleware` wired from `settings.allowed_origins`. Live preflight from `http://localhost:3000` → `200` with `access-control-allow-origin` and `access-control-allow-credentials: true`; preflight from `http://evil.example` → `400`. A `*` origin refuses to start |
+| CSRF protection for cookie-authenticated writes | VERIFIED | Live: `DELETE` with `Origin: http://evil.example` → `403 csrf_failed`; allowed `Origin` without a token → `403 csrf_failed`; allowed `Origin` + token → `200 {"deleted": true, ...}`. Token = `HMAC-SHA256(SECRET_KEY, session_token)`, returned by verify-otp and `GET /auth/session`. `tests/security/test_browser_security.py` (18 tests) |
+| Browser hardening headers on every response | VERIFIED | Live `GET /health` → `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer`, `permissions-policy: camera=(), microphone=(), geolocation=()`, `content-security-policy: default-src 'none'; frame-ancestors 'none'`; `/api/` responses add `cache-control: no-store`; HSTS only when `APP_ENV=production` |
 | `GET /docs` API browser | VERIFIED | Enabled in development, disabled when `APP_ENV=production` |
 
 ## M2 — Authentication
@@ -39,7 +42,7 @@ be checked.
 | OTP expiry (5 minutes) | VERIFIED | Challenge forced into the past → `401 "OTP has expired."` |
 | Per-challenge OTP attempt limit (5) | VERIFIED | 5 wrong attempts → `attempts=5`; after a fresh IP window the correct code → `401 "Too many OTP attempts."` |
 | Login rate limiting (10 / 60 s per IP) | VERIFIED | 15 rapid logins: 10 accepted, 11th → `429 rate_limited` |
-| OTP rate limiting (5 / 300 s per IP) | VERIFIED | 6th OTP request in the window → `429` (see KNOWN_LIMITATIONS 2.7) |
+| OTP rate limiting (5 / 300 s per IP) | VERIFIED | 6th OTP request in the window → `429` (see KNOWN_LIMITATIONS 2.8) |
 | Administrator lockout after 5 failed passwords (15 min) | IMPLEMENTED | `tests/security/test_auth_flows.py`; not driven live in M9 |
 | Session validity check `GET /api/v1/auth/session` | VERIFIED | `{"valid": true, ...}` while live, `{"valid": false}` for a revoked cookie |
 | Logout revoking the session server-side | VERIFIED | Reused cookie after logout → `{"valid": false}` and `401 "Session has been revoked."` on other routes |
@@ -166,7 +169,7 @@ BLOCKED. That is **9 VERIFIED and 3 BLOCKED** (S6, S7, S10).
 
 | Area | VERIFIED | IMPLEMENTED | BLOCKED | INCOMPLETE |
 |------|---------:|------------:|--------:|-----------:|
-| M1 Foundation | 6 | 0 | 0 | 1 |
+| M1 Foundation | 9 | 0 | 0 | 0 |
 | M2 Authentication | 11 | 2 | 0 | 0 |
 | M3 Chat and tools | 8 | 2 | 0 | 0 |
 | M4 Memory | 3 | 3 | 0 | 0 |
@@ -174,8 +177,9 @@ BLOCKED. That is **9 VERIFIED and 3 BLOCKED** (S6, S7, S10).
 | M6 Web research | 2 | 1 | 2 | 0 |
 | M7 Work management | 9 | 2 | 1 | 2 |
 | M8 Agents and remote access | 9 | 3 | 1 | 0 |
-| **Total** | **58** | **14** | **4** | **3** |
+| **Total** | **61** | **14** | **4** | **2** |
 
 The four BLOCKED rows are all external-credential gaps (Telegram ×2, Tavily,
-SMTP). The three INCOMPLETE rows are the missing CORS middleware, the missing
-document ↔ project link, and the absent stale-job reaper.
+SMTP). The two INCOMPLETE rows are the missing document ↔ project link and the
+absent stale-job reaper. CORS and CSRF left INCOMPLETE in M9 and are VERIFIED
+in M9.6.

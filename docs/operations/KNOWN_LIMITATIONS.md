@@ -1,8 +1,9 @@
 # R Matrix — Known Limitations
 
-Status as of M9 (System Hardening), verified on 2026-12-08 and re-verified on
-2026-12-09 against a live `uvicorn` process on `127.0.0.1:8000` and the local
-SQLite database.
+Status as of M9.6 (Browser Security), verified on 2026-12-10 against a live
+`uvicorn` process on `127.0.0.1:8000` and the local SQLite database. The M9
+(System Hardening) items below were verified on 2026-12-08 and re-verified on
+2026-12-09.
 
 This document lists what does not work yet, what cannot be verified without
 external credentials, and which limits are deliberate. Nothing here is a
@@ -85,18 +86,30 @@ up.
   uninstalled or moved, scanned PDFs/images silently fall back to empty text
   and the document still processes with `status=ready` and no text.
 
-### 2.6 No CORS middleware is wired
-`ALLOWED_ORIGINS` exists in `app/core/config.py` and `.env`, but
-`CORSMiddleware` is never added in `app/main.py` (checked: no
-`add_middleware` anywhere in `app/`).
+### 2.6 Browser origin control is an exact-match list
+`ALLOWED_ORIGINS` is a fixed list of origins, compared after normalisation
+(scheme, host and port; case and a trailing slash are ignored). A wildcard
+`*` and an empty list both stop the server from starting.
 
-- **Impact:** when the M10 frontend runs on a different origin
-  (`http://localhost:3000`), browser requests will be blocked by CORS until the
-  middleware is added. Server-to-server and curl/httpx access is unaffected.
-- **Fix:** add `CORSMiddleware` with `settings.allowed_origins` at the start of
-  M10, before any browser client is built.
+- **Impact:** a second dev origin (for example `http://localhost:5173` from a
+  Vite dev server) must be added to `ALLOWED_ORIGINS` by hand. There is no
+  subdomain or pattern matching.
+- **Not covered:** no real browser has been run against this configuration. The
+  M10 frontend does not exist yet, so the CORS and CSRF evidence comes from
+  `curl` and the test client, not from a page in a browser.
 
-### 2.7 Rate limiting is layered and in-memory
+### 2.7 CSRF tokens are stable for the life of a session
+`X-CSRF-Token` is `HMAC-SHA256(SECRET_KEY, session_token)`. It has no nonce and
+no time window, so one token is valid for the whole session (7 days).
+
+- **Impact:** a stolen CSRF token stays useful as long as its session does.
+  It is useless on its own: the attacker also needs the `HttpOnly` session
+  cookie, which the browser never exposes to scripts.
+- **Revocation:** logout revokes the session token, which invalidates the CSRF
+token at the same time. Changing `SECRET_KEY` invalidates every session and
+token at once.
+
+### 2.8 Rate limiting is layered and in-memory
 Two independent limiters exist: login 10 requests / 60 s per IP, OTP 5 requests
 / 300 s per IP. The OTP IP limit equals the per-challenge attempt limit (5), so
 from one IP the *sixth* OTP attempt is refused by the IP limiter with `429`
@@ -122,6 +135,17 @@ with `attempts=6` recorded.
   every request (`403`), which is fail-closed but makes the channel unusable.
 - **HTTPS is not configured.** The app serves plain HTTP on loopback. Any
   exposure beyond `127.0.0.1` needs a TLS-terminating reverse proxy.
+  `Strict-Transport-Security` is sent only when `APP_ENV=production`.
+- **CSRF covers cookie writes, not every request.** `POST`, `PUT`, `PATCH` and
+  `DELETE` need a matching `Origin` (or `Referer`) and a valid
+  `X-CSRF-Token` whenever the session cookie is present. `GET`, `HEAD` and
+  `OPTIONS` are not checked, so a read endpoint must not change state.
+  `/auth/login` and `/auth/verify-otp` are checked for `Origin` only (no session
+  exists yet), and `/api/v1/telegram/webhook` is exempt because Telegram sends
+  no cookie and the route has its own shared secret.
+- **The CSP is fixed at `default-src 'none'; frame-ancestors 'none'`.** It fits
+  a JSON API. A future HTML frontend served by this app would need a wider
+  policy; a separately served frontend has its own.
 - **The session cookie is `secure=False` in development** (it is set from
   `settings.app_env == "production"`). `HttpOnly` and `SameSite=Lax` are on.
 - **Login is single-owner by design.** A second `owner_profiles` row can exist

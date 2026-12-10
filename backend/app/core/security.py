@@ -10,6 +10,10 @@ logger = logging.getLogger("r_matrix.security")
 
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
 
+# Name of the session cookie. It lives here so the CSRF middleware can read it
+# without importing the API layer.
+SESSION_COOKIE_NAME = "r_matrix_session"
+
 # Expiry and throttling policy.
 OTP_EXPIRY_SECONDS = 300
 OTP_MAX_ATTEMPTS = 5

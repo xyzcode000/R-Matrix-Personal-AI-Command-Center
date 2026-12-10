@@ -17,6 +17,7 @@ from app.api.v1.research import router as research_router
 from app.api.v1.system import router as system_router
 from app.api.v1.telegram import router as telegram_router
 from app.api.v1.work import router as work_router
+from app.core.browser_security import add_browser_security
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
@@ -71,6 +72,9 @@ app = FastAPI(
 )
 
 register_error_handlers(app)
+# CORS, CSRF and the browser hardening headers. A wildcard ALLOWED_ORIGINS
+# raises here, so an unsafe configuration stops the server from starting.
+add_browser_security(app, settings)
 app.include_router(auth_router)
 app.include_router(conversation_router)
 app.include_router(quick_router)

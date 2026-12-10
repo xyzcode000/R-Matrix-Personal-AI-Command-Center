@@ -13,6 +13,9 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
+from app.api.v1.auth import COOKIE_NAME
+from app.core.browser_security import csrf_token
+from app.core.config import get_settings
 from app.core.errors import ServiceUnavailableError
 from app.core.rate_limit import login_limiter, otp_limiter
 from app.db import get_db, get_session_factory
@@ -22,6 +25,37 @@ from app.services.auth.bootstrap import bootstrap_owner
 
 TEST_USERNAME = "owner"
 TEST_PASSWORD = "test-owner-password-2026"
+# The origin a browser would send. Tests must match ALLOWED_ORIGINS, otherwise
+# every write would be refused by the CSRF check.
+TEST_ORIGIN = get_settings().allowed_origins[0]
+
+
+class BrowserTestClient(TestClient):
+    """A TestClient that sends the two headers a real browser sends.
+
+    M9.6 refuses every cookie-authenticated write with no Origin and no
+    X-CSRF-Token. Without this helper each existing test would have to add
+    those headers by hand. The token is derived from the session cookie, so it
+    is rebuilt on every request from the cookie the client holds at that moment
+    (the cookie only exists after verify-otp).
+
+    A test can still override either header by passing it explicitly, which is
+    how the rejection tests work.
+    """
+
+    def build_request(self, method, url, **kwargs):  # noqa: ANN001, ANN003
+        headers = dict(kwargs.pop("headers", None) or {})
+        present = {key.lower() for key in headers}
+        if "origin" not in present:
+            headers["origin"] = TEST_ORIGIN
+        if "x-csrf-token" not in present:
+            cookies = kwargs.get("cookies") or self.cookies
+            token = cookies.get(COOKIE_NAME) if cookies else None
+            secret = getattr(self.app.state, "csrf_secret", None)
+            if token and secret:
+                headers["x-csrf-token"] = csrf_token(secret, token)
+        kwargs["headers"] = headers
+        return super().build_request(method, url, **kwargs)
 
 
 @pytest.fixture(autouse=True)
@@ -117,7 +151,7 @@ def client(
     login_limiter.reset()
     otp_limiter.reset()
     try:
-        with TestClient(app) as test_client:
+        with BrowserTestClient(app) as test_client:
             yield test_client
     finally:
         app.dependency_overrides.pop(get_db, None)
