@@ -812,7 +812,8 @@ def test_delete_document_removes_row_chunks_and_file(
     response = auth_client.delete(f"{DOCS_URL}/{created['id']}")
 
     assert response.status_code == 200
-    assert response.json() == {"deleted": True}
+    # M9.5: delete is permanent, so the response says so.
+    assert response.json() == {"deleted": True, "permanent": True}
     assert auth_client.get(f"{DOCS_URL}/{created['id']}").status_code == 404
     assert created["id"] not in [
         row["id"] for row in auth_client.get(DOCS_URL).json()

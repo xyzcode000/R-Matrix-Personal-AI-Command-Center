@@ -51,6 +51,23 @@ class DocumentRepository(BaseRepository[Document]):
         result = await session.execute(statement)
         return result.scalars().first()
 
+    async def get_many_by_ids(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        ids: list[int],
+    ) -> list[Document]:
+        """Live documents of this owner among ``ids``; others are not found."""
+        if not ids:
+            return []
+        statement = select(Document).where(
+            Document.owner_id == owner_id,
+            Document.id.in_(ids),
+            Document.deleted_at.is_(None),
+        )
+        result = await session.execute(statement)
+        return list(result.scalars().all())
+
     async def mark_processing(self, session: AsyncSession, doc: Document) -> None:
         doc.status = "processing"
         doc.error_message = None

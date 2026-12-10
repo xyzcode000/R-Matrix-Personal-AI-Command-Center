@@ -33,6 +33,23 @@ Conversation:
 {conversation_text}
 """
 
+# Used when the source is a document rather than a conversation (M9.5).
+DOCUMENT_EXTRACTION_PROMPT = """\
+You are a memory extraction assistant. Given the text of one document,
+identify facts worth remembering long-term about the user.
+Extract only facts clearly stated in the text — do not infer or guess.
+Return a JSON array of objects, each with:
+  "content": "the memory text, written as a clear fact",
+  "category": "profile|project|preference|fact|temporary",
+  "confidence": 0.1 to 1.0,
+  "expires_in_days": null or integer (for temporary items only)
+Return an empty array [] if nothing is worth remembering.
+Return only valid JSON, no explanation, no markdown.
+
+Document text:
+{conversation_text}
+"""
+
 # Only the tail of a conversation is worth re-reading on every turn.
 MAX_EXTRACTION_MESSAGES = 10
 MIN_CONTENT_LENGTH = 10
@@ -126,8 +143,15 @@ async def extract_memory_candidates(
     messages: list[dict],
     owner_id: int,
     db_session: AsyncSession,
+    *,
+    source_type: str = "conversation",
+    prompt_template: str | None = None,
 ) -> list[MemoryItem]:
-    """Propose memory items from a conversation turn.
+    """Propose memory items from a conversation turn or a document.
+
+    ``source_type`` and ``source_id`` are recorded on every item, so the owner
+    can see where a proposed memory came from. Everything is pending until the
+    owner approves it.
 
     Everything here is best effort: an unreachable model, unparsable output or
     an unexpected storage error logs a warning and returns [] so a chat turn
@@ -139,7 +163,7 @@ async def extract_memory_candidates(
         return []
 
     try:
-        prompt = EXTRACTION_PROMPT.format(
+        prompt = (prompt_template or EXTRACTION_PROMPT).format(
             conversation_text=_format_conversation(window)
         )
         try:
@@ -191,9 +215,13 @@ async def extract_memory_candidates(
                 owner_id=owner_id,
                 content=content,
                 category=category,
-                source_type="conversation",
+                source_type=source_type,
                 source_id=conversation_id,
-                source_detail=f"messages {len(window)}",
+                source_detail=(
+                    f"messages {len(window)}"
+                    if source_type == "conversation"
+                    else "document text"
+                ),
                 confidence=_coerce_confidence(entry.get("confidence")),
                 approval_state="pending",
                 expires_at=_expiry_for(category, entry.get("expires_in_days")),
@@ -203,7 +231,8 @@ async def extract_memory_candidates(
             created.append(item)
 
         logger.info(
-            "Memory extraction: conversation=%s found=%s skipped=%s",
+            "Memory extraction: source_type=%s source_id=%s found=%s skipped=%s",
+            source_type,
             conversation_id,
             len(created),
             skipped,

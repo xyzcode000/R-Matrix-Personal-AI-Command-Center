@@ -81,6 +81,25 @@ class MemoryRepository(BaseRepository[MemoryItem]):
         result = await session.execute(statement)
         return list(result.scalars().all())
 
+    async def count_approved_by_sources(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        source_type: str,
+        source_ids: list[int],
+    ) -> int:
+        """Approved items that still point at one of these sources."""
+        if not source_ids:
+            return 0
+        statement = select(func.count(MemoryItem.id)).where(
+            MemoryItem.owner_id == owner_id,
+            MemoryItem.source_type == source_type,
+            MemoryItem.source_id.in_(source_ids),
+            MemoryItem.approval_state == "approved",
+        )
+        result = await session.execute(statement)
+        return int(result.scalar_one() or 0)
+
     async def approve(self, session: AsyncSession, item: MemoryItem) -> None:
         item.approval_state = "approved"
         item.approved_at = utcnow_naive()

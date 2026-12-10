@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import utcnow_naive
@@ -55,6 +55,39 @@ class ConversationRepository(BaseRepository[Conversation]):
         result = await session.execute(statement)
         return result.scalars().first()
 
+    async def get_many_by_ids(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        ids: list[int],
+    ) -> list[Conversation]:
+        """This owner's conversations among ``ids``; others are not found."""
+        if not ids:
+            return []
+        statement = select(Conversation).where(
+            Conversation.owner_id == owner_id,
+            Conversation.id.in_(ids),
+        )
+        result = await session.execute(statement)
+        return list(result.scalars().all())
+
+    async def delete_many(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        ids: list[int],
+    ) -> int:
+        """Hard-delete the owner's conversations among ``ids``."""
+        if not ids:
+            return 0
+        statement = delete(Conversation).where(
+            Conversation.owner_id == owner_id,
+            Conversation.id.in_(ids),
+        )
+        result = await session.execute(statement)
+        await session.flush()
+        return int(result.rowcount or 0)
+
     async def archive(self, session: AsyncSession, conv: Conversation) -> None:
         conv.archived_at = utcnow_naive()
         await session.flush()
@@ -92,6 +125,21 @@ class MessageRepository(BaseRepository[Message]):
         )
         result = await session.execute(statement)
         return list(result.scalars().all())
+
+    async def delete_by_conversations(
+        self,
+        session: AsyncSession,
+        conversation_ids: list[int],
+    ) -> int:
+        """Hard-delete every message of these conversations."""
+        if not conversation_ids:
+            return 0
+        statement = delete(Message).where(
+            Message.conversation_id.in_(conversation_ids)
+        )
+        result = await session.execute(statement)
+        await session.flush()
+        return int(result.rowcount or 0)
 
     async def get_recent_context(
         self,
