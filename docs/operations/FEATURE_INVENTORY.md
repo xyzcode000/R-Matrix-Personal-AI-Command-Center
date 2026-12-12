@@ -1,8 +1,9 @@
 # R Matrix — Feature Inventory
 
-Honest status of every feature built in M1–M9.6, as reviewed in M9
-(2026-12-08, re-run 2026-12-09) and extended in M9.6 with a live check on
-2026-12-10. Status vocabulary is limited to four values:
+Honest status of every feature built in M1–M9.7, as reviewed in M9
+(2026-12-08, re-run 2026-12-09), extended in M9.6 with a live check on
+2026-12-10 and in M9.7 on 2026-12-12. Status vocabulary is limited to four
+values:
 
 - **VERIFIED** — exercised end-to-end and observed working (real HTTP response,
   real database row, or real provider reply).
@@ -27,7 +28,7 @@ be checked.
 | SQLite database via async SQLAlchemy + Alembic | VERIFIED | `alembic current` = `9786c43ca579 (head)`; 19 tables present |
 | Structured error envelope `{error: {code, message, correlation_id}}` | VERIFIED | Observed live for 401, 404, 422, 429 and 503; no FastAPI `{"detail": ...}` leaks |
 | Structured logging with content redaction | VERIFIED | Server log shows ids, counts, filenames, sizes, checksum prefixes; no message text, tokens or file content |
-| CORS middleware for a browser client | VERIFIED | `CORSMiddleware` wired from `settings.allowed_origins`. Live preflight from `http://localhost:3000` → `200` with `access-control-allow-origin` and `access-control-allow-credentials: true`; preflight from `http://evil.example` → `400`. A `*` origin refuses to start |
+| CORS middleware for a browser client | VERIFIED | `CORSMiddleware` wired from `settings.allowed_origins` and, since M9.7, the outermost layer. Live preflight from `http://localhost:3000` → `200` with `access-control-allow-origin` and `access-control-allow-credentials: true`; preflight from `http://evil.example` → `400`. A `*` origin refuses to start. `tests/security/test_cors_headers.py` |
 | CSRF protection for cookie-authenticated writes | VERIFIED | Live: `DELETE` with `Origin: http://evil.example` → `403 csrf_failed`; allowed `Origin` without a token → `403 csrf_failed`; allowed `Origin` + token → `200 {"deleted": true, ...}`. Token = `HMAC-SHA256(SECRET_KEY, session_token)`, returned by verify-otp and `GET /auth/session`. `tests/security/test_browser_security.py` (18 tests) |
 | Browser hardening headers on every response | VERIFIED | Live `GET /health` → `x-content-type-options: nosniff`, `x-frame-options: DENY`, `referrer-policy: no-referrer`, `permissions-policy: camera=(), microphone=(), geolocation=()`, `content-security-policy: default-src 'none'; frame-ancestors 'none'`; `/api/` responses add `cache-control: no-store`; HSTS only when `APP_ENV=production` |
 | `GET /docs` API browser | VERIFIED | Enabled in development, disabled when `APP_ENV=production` |
@@ -120,8 +121,9 @@ be checked.
 | Background worker polling (APScheduler, 30 s) | VERIFIED | Log: "Job worker started: poll_interval_seconds=30" then "Running job ... run_once" |
 | Task reminders by email | BLOCKED | No SMTP; reminder job ran and logged `[DEV ONLY] Reminder would send: ...` |
 | Reminder bookkeeping (`reminder_sent` + task event) | VERIFIED | Task flagged `reminder_sent=true`, event note "Reminder logged (SMTP not configured)." |
-| Jobs listing (`GET /jobs`, payload column withheld) | IMPLEMENTED | `tests/integration/test_work.py` |
-| Stale `running` job recovery after a crash | INCOMPLETE | Not implemented; see KNOWN_LIMITATIONS 2.3 |
+| Jobs listing (`GET /jobs`, payload column withheld) | VERIFIED | Since M9.7 the query reads only the columns it returns, so `payload` is not loaded or exposed; `tests/integration/test_work.py`, `tests/integration/test_document_jobs.py` |
+| Stale `running` job recovery after a crash | VERIFIED | `recover_stale_jobs()` runs at startup and re-queues jobs with a `started_at` older than 10 minutes; `tests/integration/test_document_jobs.py::test_stale_running_job_is_requeued_on_startup` |
+| Document processing off the request path | VERIFIED | Upload stores the file and row, queues a durable `process_document` job and answers `202 processing`; the worker is kicked once so extraction starts in about a second; `tests/integration/test_document_jobs.py` |
 
 ## M8 — Agents and remote access
 
@@ -141,6 +143,18 @@ be checked.
 | Real Telegram message delivery | BLOCKED | No bot token or owner chat id |
 
 ---
+
+## M9.7 — Backend polish
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| CORS headers on every response | VERIFIED | CORS is the outermost layer, so a `403 csrf_failed`, `401`, `422`, `429` and `500` for an allowed origin all carry `access-control-allow-origin` and `access-control-allow-credentials`; a disallowed origin gets neither. `tests/security/test_cors_headers.py` (6 tests) |
+| GZip for JSON only | VERIFIED | `GZipMiddleware(minimum_size=1024)` inside CORS, with `text/event-stream` excluded by content type, so a stream is neither compressed nor buffered. `tests/integration/test_compression.py` (3 tests) |
+| Document upload returns before extraction | VERIFIED | `202` + `status="processing"` + `job_id`; `tests/integration/test_document_jobs.py` |
+| Ollama busy is not Ollama missing | VERIFIED | `model_state()` separates a ready model, a missing model and a busy/unreachable server (`503` "The local model is busy or starting. Try again in a moment."). `settings.ollama_check_timeout_seconds` defaults to 20. `tests/unit/test_ollama_busy.py` (8 tests) |
+| Startup warm-up of both models | VERIFIED | A background `asyncio` task loads `llama3` and `nomic-embed-text`, logs model names and latencies only, and never delays or fails startup. `OLLAMA_WARM_UP_ON_STARTUP=false` turns it off |
+| Unused dependencies removed | VERIFIED | `httpx-sse` and `itsdangerous` are gone from `pyproject.toml`; `pillow` moved to the `dev` extra because only the tests use it. A fresh venv installs and passes the suite |
+| `scripts/bootstrap_owner.py` respects an exported `DATABASE_URL` | VERIFIED | `load_dotenv(..., override=False)`; demonstrated before (file value won) and after (shell value won) |
 
 ## M9 acceptance scenarios
 
@@ -175,11 +189,12 @@ BLOCKED. That is **9 VERIFIED and 3 BLOCKED** (S6, S7, S10).
 | M4 Memory | 3 | 3 | 0 | 0 |
 | M5 Document vault | 10 | 1 | 0 | 0 |
 | M6 Web research | 2 | 1 | 2 | 0 |
-| M7 Work management | 9 | 2 | 1 | 2 |
+| M7 Work management | 11 | 1 | 1 | 1 |
 | M8 Agents and remote access | 9 | 3 | 1 | 0 |
-| **Total** | **61** | **14** | **4** | **2** |
+| M9.7 Backend polish | 7 | 0 | 0 | 0 |
+| **Total** | **70** | **13** | **4** | **1** |
 
 The four BLOCKED rows are all external-credential gaps (Telegram ×2, Tavily,
-SMTP). The two INCOMPLETE rows are the missing document ↔ project link and the
-absent stale-job reaper. CORS and CSRF left INCOMPLETE in M9 and are VERIFIED
-in M9.6.
+SMTP). The one remaining INCOMPLETE row is the missing document ↔ project link.
+CORS and CSRF left INCOMPLETE in M9 and are VERIFIED in M9.6. The stale-job
+reaper left INCOMPLETE in M9 and is VERIFIED in M9.7.

@@ -16,8 +16,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
 
 # Accept either layout: a .env at the repo root or backend/.env.
-load_dotenv(REPO_ROOT / ".env")
-load_dotenv(BACKEND_DIR / ".env", override=True)
+# override=False keeps a value the caller exported: an explicit DATABASE_URL on
+# the command line must win over the one written in the file.
+load_dotenv(REPO_ROOT / ".env", override=False)
+load_dotenv(BACKEND_DIR / ".env", override=False)
 
 # Import the app package and resolve the relative SQLite path from backend/.
 sys.path.insert(0, str(BACKEND_DIR))

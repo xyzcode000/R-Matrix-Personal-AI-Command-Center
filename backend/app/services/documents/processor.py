@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 
@@ -52,12 +53,14 @@ async def process_document(
     document_id: int,
     owner_id: int,
     db_session: AsyncSession,
-) -> None:
+) -> bool:
     """Extract, chunk and index one uploaded document.
 
     Never raises: a failure marks the document "failed" with a short reason so
-    the owner can retry. File content, extracted text and chunk text are never
-    logged — only ids, counts and exception types.
+    the owner can retry. Returns True when the document ended "ready", False
+    otherwise, so a background job can record the outcome. File content,
+    extracted text and chunk text are never logged — only ids, counts and
+    exception types.
     """
     documents = DocumentRepository()
     document = await documents.get_by_id_and_owner(
@@ -67,13 +70,14 @@ async def process_document(
         logger.error(
             "Document processing skipped: document not found (id=%s).", document_id
         )
-        return
+        return False
 
     await documents.mark_processing(db_session, document)
     await db_session.commit()
 
     outcome = "failure"
     detail = ""
+    succeeded = False
 
     try:
         path = Path(document.storage_path)
@@ -81,7 +85,9 @@ async def process_document(
         if extractor is None:
             raise ValueError("Unsupported format.")
 
-        pages = extractor(path)
+        # Extraction is blocking (OCR especially). Run it in a worker thread so
+        # a long document never freezes the event loop that serves HTTP.
+        pages = await asyncio.to_thread(extractor, path)
         total_text = sum(len(page.get("text") or "") for page in pages)
         if total_text < MIN_EXTRACTED_CHARS:
             raise ValueError("No text could be extracted from document.")
@@ -118,6 +124,7 @@ async def process_document(
         await db_session.commit()
 
         outcome = "success"
+        succeeded = True
         detail = f"chunks={len(chunks)}"
         logger.info(
             "Document processed: id=%s pages=%s chunks=%s",
@@ -156,3 +163,4 @@ async def process_document(
         detail = error_text
 
     await _record_audit(db_session, document_id, outcome, detail)
+    return succeeded

@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES, GZipMiddleware
 from starlette.requests import cookie_parser
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -32,6 +33,9 @@ ORIGIN_EXEMPT_PATHS = frozenset({"/api/v1/telegram/webhook"})
 
 CORS_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
 CORS_HEADERS = ["Content-Type", "X-CSRF-Token"]
+# Smaller JSON bodies are not worth the CPU, and the default excluded types
+# include text/event-stream, so a stream is never buffered by the compressor.
+GZIP_MINIMUM_SIZE = 1024
 
 STATIC_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -121,6 +125,71 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_headers)
+
+
+class UnhandledErrorMiddleware:
+    """Answers an unhandled exception with the standard 500 envelope.
+
+    Starlette's own catch-all is the outermost layer of the whole app, outside
+    every middleware added here, so a crash inside a route would answer with no
+    CORS header and the browser would report "Failed to fetch" instead of the
+    error. This layer sits inside CORS and inside the security headers, so a
+    500 stays readable and hardened like every other response.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        started = False
+
+        async def send_tracked(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_tracked)
+        except Exception as exc:  # noqa: BLE001 - this is the last safety net
+            if started:
+                # Headers are already on the wire; only the outer layer can
+                # report this without corrupting the response.
+                raise
+            correlation_id = str(uuid.uuid4())
+            # Type and location only: never a message, a body or a secret.
+            logger.error(
+                "Unhandled %s | method=%s | path=%s | correlation_id=%s",
+                exc.__class__.__name__,
+                scope.get("method"),
+                scope.get("path"),
+                correlation_id,
+                exc_info=exc,
+            )
+            body = json.dumps(
+                {
+                    "error": {
+                        "code": "internal_error",
+                        "message": "An unexpected error occurred.",
+                        "correlation_id": correlation_id,
+                    }
+                }
+            ).encode("utf-8")
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 500,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
 
 
 class CsrfMiddleware:
@@ -223,31 +292,50 @@ class CsrfMiddleware:
 
 
 def add_browser_security(app: FastAPI, settings) -> None:
-    """Install CORS, CSRF and security-header middleware.
+    """Install CORS, GZip, CSRF and security-header middleware.
 
     Called on the app before it starts, so a wildcard origin refuses startup
     instead of silently running in an unsafe mode.
+
+    Starlette wraps the app in the reverse order the middleware was added, so
+    the middleware added *last* is the outermost layer. CORS is added last on
+    purpose: a browser must be able to read every response for an allowed
+    origin, including one the CSRF check, the security headers or an error
+    handler produced. A refused CSRF request used to be unreadable in the
+    browser because CORS was inside the CSRF layer and never saw its response.
+
+    Order, outermost first: CORS, GZip, security headers, the 500 guard, CSRF,
+    routes. GZip sits inside CORS (a preflight needs no compression) and outside
+    the handlers, so a JSON error is compressed like any other response. A
+    stream is excluded by content type, so GZip never buffers text/event-stream.
     """
     origins = list(settings.allowed_origins)
     ensure_explicit_origins(origins)
 
-    # Added first, so it is the innermost of the three: a refused CSRF request
-    # still gets the security headers from the outer middleware.
+    app.add_middleware(
+        CsrfMiddleware,
+        secret_key=settings.secret_key,
+        allowed_origins=origins,
+    )
+    app.add_middleware(UnhandledErrorMiddleware)
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        hsts=settings.app_env == "production",
+    )
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=GZIP_MINIMUM_SIZE,
+        # Explicit, so nobody has to guess whether a stream is compressed.
+        exclude_content_types=DEFAULT_EXCLUDED_CONTENT_TYPES,
+    )
+    # Added last, so it is the outermost layer and every response leaves with
+    # the CORS headers an allowed origin needs to read it.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=origins,
         allow_credentials=True,
         allow_methods=CORS_METHODS,
         allow_headers=CORS_HEADERS,
-    )
-    app.add_middleware(
-        CsrfMiddleware,
-        secret_key=settings.secret_key,
-        allowed_origins=origins,
-    )
-    app.add_middleware(
-        SecurityHeadersMiddleware,
-        hsts=settings.app_env == "production",
     )
 
     # The test client reads these to build requests a browser would send.

@@ -231,7 +231,9 @@ def test_multipart_upload_is_protected(client, owner, session_factory) -> None:
     _assert_csrf_failed(rejected)
 
     accepted = client.post(UPLOAD_URL, files=files)
-    assert accepted.status_code == 200
+    # 202: accepted and queued. Extraction runs in a background job.
+    assert accepted.status_code == 202
+    assert accepted.json()["status"] == "processing"
 
 
 def test_verify_otp_and_session_return_the_same_csrf_token(

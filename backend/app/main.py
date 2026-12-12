@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -23,7 +24,7 @@ from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.db import async_session_factory, get_session_factory
 from app.services.ai.ollama_provider import OllamaProvider
-from app.workers.job_runner import JobWorker
+from app.workers.job_runner import JobWorker, recover_stale_jobs
 
 settings = get_settings()
 configure_logging(settings.app_env)
@@ -53,13 +54,34 @@ async def lifespan(app: FastAPI):
     )
     # The queue is the jobs table, so starting or stopping this worker never
     # loses queued work: a restart finds the same pending rows.
-    worker = JobWorker(_worker_session_factory())
+    session_factory = _worker_session_factory()
+    # A job left "running" by a crash is queued again instead of staying stuck.
+    await recover_stale_jobs(session_factory)
+    worker = JobWorker(session_factory)
     worker.start()
+    # Routes queue durable work and then kick this worker once, so a document
+    # starts processing within about a second of the upload returning.
+    app.state.job_worker = worker
+    # Loads both models into memory without delaying startup.
+    warm_up = asyncio.create_task(_warm_up_models())
     try:
         yield
     finally:
         worker.stop()
+        if not warm_up.done():
+            warm_up.cancel()
         logger.info("R Matrix shutting down cleanly.")
+
+
+async def _warm_up_models() -> None:
+    """Warm-up task: never raises, never blocks the server from serving."""
+    if not settings.ollama_warm_up_on_startup:
+        logger.info("Ollama warm-up is disabled by configuration.")
+        return
+    try:
+        await OllamaProvider().warm_up()
+    except Exception as exc:  # noqa: BLE001 - startup must never fail here
+        logger.warning("Ollama warm-up skipped (%s)", type(exc).__name__)
 
 
 app = FastAPI(

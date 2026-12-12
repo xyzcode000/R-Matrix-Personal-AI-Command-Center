@@ -4,7 +4,7 @@ import logging
 import mimetypes
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,6 +17,7 @@ from app.models.audit import AuditEvent
 from app.models.auth import Session
 from app.models.documents import Document
 from app.repositories.audit import AuditEventRepository
+from app.repositories.work import JobRepository
 from app.repositories.documents import (
     ChunkEmbeddingRepository,
     DocumentChunkRepository,
@@ -116,6 +117,9 @@ def _document_payload(
 
 async def _index_flags(db: AsyncSession, owner_id: int, documents: list[Document]):
     """Semantic index and OCR state for a batch of documents, in two queries."""
+    if not documents:
+        # An empty page needs no counts; skip both queries.
+        return {}, {}
     identifiers = [document.id for document in documents]
     statuses = await semantic_index_map(db, owner_id, documents)
     ocr_flags = await DocumentChunkRepository().ocr_flags_by_document(
@@ -158,13 +162,31 @@ def _detect_mime(filename: str, content: bytes) -> str:
     return (detected or guessed or "application/octet-stream").lower()
 
 
-@router.post("/upload")
+def _kick_job_worker(request: Request) -> None:
+    """Ask the job worker for one poll, so processing starts now.
+
+    The job is already committed, so a missing worker is not a failure: the
+    next poll picks it up and the upload still returns at once.
+    """
+    worker = getattr(request.app.state, "job_worker", None)
+    if worker is not None:
+        worker.kick()
+
+
+@router.post("/upload", status_code=202)
 async def upload_document(
+    request: Request,
     file: UploadFile = File(...),
     display_name: str | None = Form(default=None),
     auth: Session = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    """Store the file, queue processing and answer at once.
+
+    Extraction can take seconds (OCR especially), so it runs as a durable job
+    instead of inside this request. 202 means accepted, not finished: the
+    status is "processing" until the job marks the document ready or failed.
+    """
     # Read one byte past the limit so an oversized file is rejected before any
     # of it is written to disk.
     content = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -202,10 +224,19 @@ async def upload_document(
 
     document.storage_path = str(storage_path)
     document.checksum = checksum
+    document.status = "processing"
+    job = await JobRepository().enqueue(
+        db,
+        "process_document",
+        {"document_id": document.id, "owner_id": auth.owner_id},
+        owner_id=auth.owner_id,
+        # A file that cannot be read will not read better on a second try.
+        max_attempts=1,
+    )
     await db.commit()
 
-    await process_document(document.id, auth.owner_id, db)
-    await db.refresh(document)
+    _kick_job_worker(request)
+    logger.info("Document queued: id=%s job=%s", document.id, job.id)
 
     return {
         "id": document.id,
@@ -216,6 +247,7 @@ async def upload_document(
         "chunk_count": document.chunk_count,
         "file_size": document.file_size,
         "mime_type": document.mime_type,
+        "job_id": job.id,
     }
 
 

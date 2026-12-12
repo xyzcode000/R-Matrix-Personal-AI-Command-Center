@@ -1,9 +1,9 @@
 # R Matrix — Known Limitations
 
-Status as of M9.6 (Browser Security), verified on 2026-12-10 against a live
-`uvicorn` process on `127.0.0.1:8000` and the local SQLite database. The M9
-(System Hardening) items below were verified on 2026-12-08 and re-verified on
-2026-12-09.
+Status as of M9.7 (Backend Polish), verified on 2026-12-12 against a live
+`uvicorn` process on `127.0.0.1:8000`, the local SQLite database and the test
+suite. The M9 (System Hardening) items below were verified on 2026-12-08 and
+re-verified on 2026-12-09; the M9.6 browser-security items on 2026-12-10.
 
 This document lists what does not work yet, what cannot be verified without
 external credentials, and which limits are deliberate. Nothing here is a
@@ -33,19 +33,24 @@ credentials, `POST /api/v1/auth/login` fails closed with
 
 ## 2. Known technical limits
 
-### 2.1 Memory and document retrieval are keyword-based, not semantic
-`search_documents` and `search_approved` match words (length ≥ 4) against
-chunk/memory text and score by keyword overlap. There is no vector store and no
-embedding model in the request path (`embedding_status` exists on memory rows
-but stays `pending`/`skipped`).
+### 2.1 Memory search is keyword-based; document search is semantic
+Documents changed in M9.5: `app/services/documents/vectors.py` stores one
+float32 vector per chunk per embedding model in `chunk_embeddings`, and
+`search_documents` ranks by cosine similarity with a keyword fallback. A
+missing embedding model leaves the document `semantic_index="pending"` and
+searchable by keyword only.
 
-- **Impact:** a question worded differently from the stored text finds nothing.
-  Measured during M9: `GET /api/v1/memory/search?q=project` returned `[]` in
-  6 ms even though approved memory items exist, because "project" is not the
-  literal wording of those facts. "What do you know about me?" will not match
-  profile facts.
-- **Fix:** a future milestone can add embeddings plus vector similarity search;
-  the retrieval functions are already the only place that would change.
+Memory did not change. `MemoryRepository.search_approved` still matches words
+against `memory_items.content`, and `embedding_status` stays `pending`/`skipped`
+because nothing fills it.
+
+- **Impact:** a memory question worded differently from the stored text finds
+  nothing. Measured during M9: `GET /api/v1/memory/search?q=project` returned
+  `[]` in 6 ms even though approved memory items exist, because "project" is
+  not the literal wording of those facts. "What do you know about me?" does not
+  match profile facts.
+- **Fix:** reuse the M9.5 embedding path for memory items; `search_approved` is
+  the only function that would change.
 
 ### 2.2 SQLite has no concurrent write support
 One writer at a time; the database serialises writes and can raise
@@ -55,23 +60,40 @@ One writer at a time; the database serialises writes and can raise
   multi-user or multi-process backend.
 - **Mitigation already in place:** the job worker uses short, separate sessions
   per job instead of holding one connection open.
+- **Observed on 2026-12-12:** two `pytest` processes run at the same time on
+  this machine can stall inside SQLite DDL (`Base.metadata.create_all` in the
+  test fixture, seen with `py-spy dump`). Each suite run on its own completes in
+  about 4 minutes (418 passed). Run one suite at a time.
 
-### 2.3 A job left `running` by a hard crash is not auto-resumed
+### 2.3 A job left `running` by a hard crash is recovered at the next start
 Durability lives in the `jobs` table, so a *pending* job survives a restart and
 is picked up by the next poll (verified in M9: job 2 was queued, the app was
 stopped with it pending, and after restart the worker completed it,
-`attempts=1`). A job that was mid-execution when the process died stays
-`running` with `started_at` set.
+`attempts=1`).
 
-- **Impact:** after a hard crash, that one job is stuck; it needs manual
-  intervention (`UPDATE jobs SET status='pending'` or cancel it).
-- **Fix:** a stale-job reaper (re-queue rows whose `started_at` is older than a
-  threshold) in a future update.
+M9.7 added the reaper: `recover_stale_jobs()` runs once at startup, before the
+worker starts, and puts every job back to `pending` whose `started_at` is more
+than 10 minutes old (`STALE_RUNNING_MINUTES`). `attempts` is kept, so a job
+that crashes the process repeatedly still stops after `max_attempts`.
 
-### 2.4 SQLAlchemy runs in pure-Python mode
-Smart App Control blocks the compiled C extension, so every command sets
-`DISABLE_SQLALCHEMY_CEXT=1`.
+- **Impact:** a job interrupted by a crash restarts within 10 minutes of the
+  next boot instead of staying stuck. Nothing is resumed mid-flight: the job
+  runs from the beginning, which is safe because every handler is idempotent
+  or re-reads its row before acting.
+- **Not covered:** a job that has run for more than 10 minutes in a *live*
+  process is not touched, because the reaper only runs at startup. A very long
+  job in a second process on the same database would be re-queued; this is a
+  single-process deployment by design.
 
+### 2.4 SQLAlchemy runs in pure-Python mode, and the flag is install guidance
+`DISABLE_SQLALCHEMY_CEXT=1` is only needed while **installing** SQLAlchemy on a
+Windows machine where Smart App Control refuses the compiled wheel; the
+instructions are in the README under install.
+
+- **Verified on 2026-12-12 (SQLAlchemy 2.1.10, Python 3.14):** `import
+  sqlalchemy` and `create_engine("sqlite://")` both succeed with the variable
+  unset, and this install has no compiled extension at all
+  (`sqlalchemy.cyextension` is absent). The runtime does not need the flag here.
 - **Impact:** row handling is slower than C-extension mode. Measured baselines
   on this machine are still small (14-task list: 9 ms; memory search: 6 ms), so
   the effect is not user-visible at this data size.
@@ -94,9 +116,16 @@ up.
 - **Impact:** a second dev origin (for example `http://localhost:5173` from a
   Vite dev server) must be added to `ALLOWED_ORIGINS` by hand. There is no
   subdomain or pattern matching.
-- **Not covered:** no real browser has been run against this configuration. The
-  M10 frontend does not exist yet, so the CORS and CSRF evidence comes from
-  `curl` and the test client, not from a page in a browser.
+- **CORS now reaches every response.** Until M9.7 the CORS layer sat inside the
+  CSRF layer, so a refused write answered `403 csrf_failed` with no
+  `Access-Control-Allow-Origin` and the browser showed "Failed to fetch"
+  instead of the error. CORS is now the outermost layer (then GZip, security
+  headers, the 500 guard, CSRF), so a 401, 403, 422, 429 and 500 for an allowed
+  origin all carry the CORS headers. A disallowed origin still gets none.
+- **Not covered:** the M9.7 evidence for that is the test suite plus an HTTP
+  client, not a page in a browser; the M10 frontend does not exist yet. The
+  owner reported the original defect in Edge, so a repeat check in Edge is the
+  last step of M9.7 acceptance.
 
 ### 2.7 CSRF tokens are stable for the life of a session
 `X-CSRF-Token` is `HMAC-SHA256(SECRET_KEY, session_token)`. It has no nonce and
@@ -120,6 +149,20 @@ with `attempts=6` recorded.
 
 - **Impact:** the locked-out status code depends on which limiter answers first;
   the security outcome is the same or stricter.
+
+### 2.9 A document is not readable the moment the upload returns
+`POST /api/v1/documents/upload` answers `202` with `status="processing"` as soon
+as the file and its row are stored; extraction, chunking and embedding run as a
+durable `process_document` job. Uploading a file and immediately searching it
+can miss it until that job finishes.
+
+- **Impact:** a client must poll `GET /api/v1/documents/{id}` until the status is
+  `ready` or `failed`, or watch `GET /api/v1/jobs`. The job runs within about a
+  second of the upload because the route kicks the worker once, and at most one
+  poll interval (30 s) later if that kick is lost.
+- **Not covered:** extraction runs in a worker thread of the same process, so a
+  very large scanned PDF still competes for CPU with the API. There is no
+  separate worker process.
 
 ---
 
@@ -166,7 +209,8 @@ with `attempts=6` recorded.
 
 - **Frontend (M10)** — deliberately last; there is no UI at all today, only the
   JSON API and `/docs` (enabled in development only).
-- **Vector / semantic search** — see 2.1.
+- **Semantic search for memory** — documents have it (M9.5), memory does not;
+  see 2.1.
 - **Multi-user support** — no registration, no user management, no per-user
   roles. One owner, one session model.
 - **Cloud deployment configuration** — no Dockerfile, no reverse proxy config,

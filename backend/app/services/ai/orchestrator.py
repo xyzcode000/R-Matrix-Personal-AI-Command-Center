@@ -134,10 +134,9 @@ class ChatOrchestrator:
             if row.role in ("user", "assistant"):
                 ollama_messages.append({"role": row.role, "content": row.content})
 
-        if not await self.provider.check_model_available(model_name):
-            raise ServiceUnavailableError(
-                f"Model '{model_name}' is not available in Ollama."
-            )
+        # A missing model and a busy Ollama are different answers: the first
+        # needs a pull, the second only needs a retry.
+        await self.provider.ensure_model_ready(model_name)
 
         if stream:
             return self._stream_turn(

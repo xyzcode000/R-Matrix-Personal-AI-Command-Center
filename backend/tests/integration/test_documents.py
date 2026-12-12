@@ -33,6 +33,7 @@ from app.services.documents.storage import (
     get_storage_path,
     save_upload,
 )
+from tests.support import wait_until_processed
 
 settings = get_settings()
 
@@ -170,12 +171,21 @@ def _upload(
     display_name: str | None = None,
     content_type: str = "application/octet-stream",
 ):
+    """Upload a file and return the finished document.
+
+    M9.7 moved extraction into a durable job, so the upload answers 202 and the
+    text arrives later. A test that expects text waits for the end state. A
+    rejected upload (422) is returned unchanged, because no job was queued.
+    """
     data = {"display_name": display_name} if display_name else None
-    return auth_client.post(
+    response = auth_client.post(
         f"{DOCS_URL}/upload",
         files={"file": (filename, content, content_type)},
         data=data,
     )
+    if response.status_code != 202:
+        return response
+    return wait_until_processed(auth_client, response.json()["id"])
 
 
 # ---------------------------------------------------------------- STORAGE

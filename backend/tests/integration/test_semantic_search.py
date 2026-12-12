@@ -15,6 +15,7 @@ from app.repositories.documents import (
 from app.services.documents.chunker import chunk_pages
 from app.services.documents.indexing import index_chunks
 from app.services.documents.retrieval import search_documents
+from tests.support import wait_until_processed
 
 DOCS_URL = "/api/v1/documents"
 TEST_USERNAME = "owner"
@@ -116,11 +117,19 @@ def _make_chunk(
 
 
 def _upload(client, name: str, content: bytes, display_name: str | None = None):
-    return client.post(
+    """Upload a file and return the document once its job finished.
+
+    The upload answers 202 while extraction runs in the background, so this
+    waits for the final state instead of reading a half-built document.
+    """
+    response = client.post(
         f"{DOCS_URL}/upload",
         files={"file": (name, content, "text/plain")},
         data={"display_name": display_name} if display_name else None,
     )
+    if response.status_code != 202:
+        return response
+    return wait_until_processed(client, response.json()["id"])
 
 
 async def _embedding_count(session_factory) -> int:

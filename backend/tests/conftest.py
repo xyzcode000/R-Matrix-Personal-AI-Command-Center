@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import AsyncIterator, Iterator
+
+# Set before app.main is imported: the startup warm-up would otherwise load the
+# real Ollama models on every test that opens the lifespan.
+os.environ.setdefault("OLLAMA_WARM_UP_ON_STARTUP", "0")
 
 import pytest
 from fastapi.testclient import TestClient

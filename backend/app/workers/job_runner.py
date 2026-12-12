@@ -12,6 +12,7 @@ from app.core.config import get_settings
 from app.core.timezone import to_ist
 from app.models.work import Job, Task
 from app.repositories.work import JobRepository, TaskEventRepository, TaskRepository
+from app.services.documents.processor import process_document
 from app.services.notifications.email import is_smtp_configured, send_email
 
 logger = logging.getLogger("r_matrix.workers.job_runner")
@@ -20,6 +21,8 @@ settings = get_settings()
 
 # A crashed worker waits this long before its loop starts again.
 RESTART_DELAY_SECONDS = 60
+# A job still "running" after this long cannot belong to a live process.
+STALE_RUNNING_MINUTES = 10
 REMINDER_SUBJECT_PREFIX = "R Matrix reminder"
 DEV_ONLY_PREFIX = "[DEV ONLY]"
 
@@ -76,8 +79,55 @@ async def send_reminder_job(session: AsyncSession, payload: dict[str, Any]) -> N
     await session.commit()
 
 
+async def process_document_job(session: AsyncSession, payload: dict[str, Any]) -> None:
+    """Run the document pipeline for one uploaded file.
+
+    The job row is the durable record, so an upload never waits for extraction.
+    process_document() records the real outcome on the document; raising here
+    also records it on the job, which is what the owner sees in the job list.
+    """
+    try:
+        document_id = int(payload["document_id"])
+        owner_id = int(payload["owner_id"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("process_document payload is incomplete.") from exc
+
+    if not await process_document(document_id, owner_id, session):
+        raise RuntimeError("Document processing did not finish.")
+
+
 # Handlers are looked up by job_type; an unregistered type fails loudly.
-HANDLERS: dict[str, JobHandler] = {"send_reminder": send_reminder_job}
+HANDLERS: dict[str, JobHandler] = {
+    "send_reminder": send_reminder_job,
+    "process_document": process_document_job,
+}
+
+
+async def recover_stale_jobs(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    older_than_minutes: int = STALE_RUNNING_MINUTES,
+) -> int:
+    """Queue again every job a crashed process left ``running``.
+
+    Called once at startup. Never raises: a database problem must not stop the
+    server from starting, and the next restart tries again.
+    """
+    try:
+        async with session_factory() as session:
+            recovered = await JobRepository().reset_stale_running(
+                session, older_than_minutes=older_than_minutes
+            )
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001 - startup must never fail here
+        logger.error("Stale job recovery failed (%s)", type(exc).__name__)
+        return 0
+
+    if recovered:
+        logger.warning(
+            "Re-queued %s job(s) left running by a previous process.", recovered
+        )
+    return recovered
 
 
 class JobWorker:
@@ -85,8 +135,8 @@ class JobWorker:
 
     Durability lives in the database, not in this object: nothing is held in
     memory between polls, so stopping or restarting the process loses no work.
-    A job found ``running`` after a crash is left to its retry policy rather
-    than being resumed silently.
+    A job found ``running`` after a crash is put back to ``pending`` at startup
+    once it is older than STALE_RUNNING_MINUTES.
     """
 
     def __init__(
@@ -105,6 +155,7 @@ class JobWorker:
         self.batch_size = int(batch_size or settings.job_batch_size)
         self._scheduler: Any = None
         self._fallback_task: asyncio.Task | None = None
+        self._kick_task: asyncio.Task | None = None
         self._running = False
 
     # -- lifecycle ---------------------------------------------------------
@@ -155,7 +206,37 @@ class JobWorker:
         if self._fallback_task is not None:
             self._fallback_task.cancel()
             self._fallback_task = None
+        if self._kick_task is not None:
+            self._kick_task.cancel()
+            self._kick_task = None
         logger.info("Job worker stopped.")
+
+    def kick(self) -> None:
+        """Poll once now instead of waiting for the next interval.
+
+        Called right after a job is queued so its handler starts within about a
+        second. The row stays in the table, so a lost kick only delays the work
+        until the next poll; it never loses it.
+        """
+        if not self._running or self._kick_task is not None:
+            return
+        try:
+            self._kick_task = asyncio.get_running_loop().create_task(
+                self._kick_once()
+            )
+        except RuntimeError:  # no running loop: the interval poll will do it
+            self._kick_task = None
+            return
+        self._kick_task.add_done_callback(self._clear_kick)
+
+    async def _kick_once(self) -> None:
+        try:
+            await self.run_once()
+        except Exception as exc:  # noqa: BLE001 - the next poll retries
+            logger.warning("Kicked job poll failed (%s)", type(exc).__name__)
+
+    def _clear_kick(self, _task: asyncio.Task) -> None:
+        self._kick_task = None
 
     async def _loop_forever(self) -> None:
         """Fallback loop: poll every interval, back off 60s after a crash."""

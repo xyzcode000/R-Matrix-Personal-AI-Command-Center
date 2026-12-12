@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     # Ollama
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3"
+    # How long one model-listing call may take before Ollama is reported as
+    # busy instead of missing. Loading a cold model can take many seconds.
+    ollama_check_timeout_seconds: float = 20.0
+    # Load both models into memory at startup, in the background. A test run
+    # turns this off so no test ever waits for a real model.
+    ollama_warm_up_on_startup: bool = True
 
     # Document search (M9.5). Embeddings give meaning-based retrieval; the
     # score floor keeps unrelated chunks out of the prompt.

@@ -24,6 +24,7 @@ from app.services.ai.ollama_provider import OllamaProvider
 from app.services.documents import storage as storage_module
 from app.services.documents.indexing import index_chunks
 from app.services.system import space as space_module
+from tests.support import wait_until_processed
 
 DOCS_URL = "/api/v1/documents"
 CHATS_URL = "/api/v1/conversations"
@@ -146,10 +147,18 @@ def auth_client(client, owner, session_factory):
 
 
 def _upload(client, name: str, text: str, content_type: str = "text/plain"):
-    return client.post(
+    """Upload a file and return the document once its job finished.
+
+    M9.7 answers 202 and extracts in a durable job, so the test waits for the
+    end state before asking a question about the text.
+    """
+    response = client.post(
         f"{DOCS_URL}/upload",
         files={"file": (name, text.encode("utf-8"), content_type)},
     )
+    if response.status_code != 202:
+        return response
+    return wait_until_processed(client, response.json()["id"])
 
 
 def _ask(client, question: str, document_ids: list[int] | None = None):

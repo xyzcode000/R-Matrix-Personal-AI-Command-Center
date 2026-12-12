@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.core.timezone import utcnow_naive
 from app.models.work import OPEN_TASK_STATUSES, Job, Project, Task, TaskEvent
@@ -13,6 +14,19 @@ from app.repositories.base import BaseRepository
 # A failed job retries 5, 10, 15 ... minutes later (attempts already counted).
 BACKOFF_MINUTES_PER_ATTEMPT = 5
 ERROR_MESSAGE_MAX_CHARS = 500
+# Columns the jobs API renders. ``payload`` is deliberately absent.
+JOB_LIST_COLUMNS = (
+    Job.id,
+    Job.job_type,
+    Job.status,
+    Job.attempts,
+    Job.max_attempts,
+    Job.scheduled_at,
+    Job.started_at,
+    Job.finished_at,
+    Job.error_message,
+    Job.created_at,
+)
 
 
 class ProjectRepository(BaseRepository[Project]):
@@ -300,8 +314,16 @@ class JobRepository(BaseRepository[Job]):
         limit: int = 50,
         offset: int = 0,
     ) -> list[Job]:
-        """Jobs the owner may inspect; newest first."""
-        statement = select(Job).where(Job.owner_id == owner_id)
+        """Jobs the owner may inspect; newest first.
+
+        Only the listed columns are read. ``payload`` is a text column that the
+        API never returns, so loading it would move data nobody shows.
+        """
+        statement = (
+            select(Job)
+            .options(load_only(*JOB_LIST_COLUMNS))
+            .where(Job.owner_id == owner_id)
+        )
         if status is not None:
             statement = statement.where(Job.status == status)
         statement = (
@@ -311,6 +333,38 @@ class JobRepository(BaseRepository[Job]):
         )
         result = await session.execute(statement)
         return list(result.scalars().all())
+
+    async def reset_stale_running(
+        self,
+        session: AsyncSession,
+        older_than_minutes: int = 10,
+    ) -> int:
+        """Queue again every job a crashed process left ``running``.
+
+        Called once at startup. A job whose ``started_at`` is older than the
+        threshold cannot still be running in this process, so it is pending
+        again and the worker will pick it up. ``attempts`` is kept, so a job
+        that crashes the process repeatedly still stops after ``max_attempts``.
+        """
+        cutoff = utcnow_naive() - timedelta(minutes=max(1, int(older_than_minutes)))
+        statement = (
+            update(Job)
+            .where(
+                Job.status == "running",
+                Job.started_at.is_not(None),
+                Job.started_at <= cutoff,
+            )
+            .values(
+                status="pending",
+                started_at=None,
+                scheduled_at=None,
+                finished_at=None,
+                error_message=None,
+            )
+        )
+        result = await session.execute(statement)
+        await session.flush()
+        return int(result.rowcount or 0)
 
     async def enqueue(
         self,

@@ -18,6 +18,15 @@ settings = get_settings()
 # from costing a whole document.
 EMBED_BATCH_SIZE = 16
 
+# A model listing that times out means Ollama is busy or still starting, not
+# that the model is absent. The two cases get different messages.
+BUSY_MESSAGE = "The local model is busy or starting. Try again in a moment."
+UNREACHABLE_MESSAGE = "Ollama is not reachable."
+
+# A warm-up only loads the model into memory; one token is enough.
+WARM_UP_PROMPT_TOKENS = 1
+WARM_UP_MARGIN_SECONDS = 6.0
+
 
 class OllamaProvider:
     """The only module that talks to Ollama directly.
@@ -30,7 +39,13 @@ class OllamaProvider:
         self.default_model = settings.ollama_model
 
     async def _fetch_models(self) -> list[str]:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        """Model names, raising on a timeout or a connection error.
+
+        The timeout is deliberately generous: a busy Ollama answers /api/tags
+        slowly, and calling that "model not installed" is the bug this fixes.
+        """
+        timeout = float(settings.ollama_check_timeout_seconds)
+        async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(f"{self.base_url}/api/tags")
             response.raise_for_status()
             payload = response.json()
@@ -49,17 +64,114 @@ class OllamaProvider:
             return {"available": False, "error": type(exc).__name__}
         return {"available": True, "models": models}
 
-    async def check_model_available(self, model_name: str) -> bool:
+    async def model_state(self, model_name: str) -> str:
+        """"ready" when the model is pulled, "missing" when it is not.
+
+        A slow or unreachable Ollama raises ServiceUnavailableError instead of
+        returning "missing", so a busy server is never reported as a model that
+        is not installed.
+        """
         if not model_name:
-            return False
+            return "missing"
         try:
             models = await self._fetch_models()
-        except Exception:  # noqa: BLE001
-            return False
+        except httpx.TimeoutException as exc:
+            logger.warning(
+                "Ollama model check timed out: model=%s timeout_s=%s",
+                model_name,
+                settings.ollama_check_timeout_seconds,
+            )
+            raise ServiceUnavailableError(BUSY_MESSAGE) from exc
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Ollama unreachable during model check: %s", type(exc).__name__
+            )
+            raise ServiceUnavailableError(UNREACHABLE_MESSAGE) from exc
 
         # Ollama reports "llama3:latest" for a request for "llama3".
         wanted = model_name if ":" in model_name else f"{model_name}:latest"
-        return any(entry == model_name or entry == wanted for entry in models)
+        if any(entry == model_name or entry == wanted for entry in models):
+            return "ready"
+        return "missing"
+
+    async def check_model_available(self, model_name: str) -> bool:
+        """True only when the model is installed.
+
+        Busy, starting and unreachable Ollama raise ServiceUnavailableError
+        with their own message; they are not the same as a missing model.
+        """
+        return await self.model_state(model_name) == "ready"
+
+    async def ensure_model_ready(self, model_name: str) -> None:
+        """Raise the right 503 for a missing model or a busy Ollama."""
+        if not await self.check_model_available(model_name):
+            raise ServiceUnavailableError(
+                f"Model '{model_name}' is not available in Ollama."
+            )
+
+    async def warm_up(self) -> dict:
+        """Load the chat model and the embedding model into memory.
+
+        Best effort: a failure is logged and nothing is raised, so startup is
+        never delayed or blocked by Ollama. Only the model name and the latency
+        are logged, never a prompt or a completion.
+        """
+        results: dict[str, dict] = {}
+        timeout = float(settings.ollama_check_timeout_seconds) + WARM_UP_MARGIN_SECONDS
+
+        started = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(
+                    f"{self.base_url}/api/chat",
+                    json={
+                        "model": self.default_model,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "stream": False,
+                        "options": {"num_predict": WARM_UP_PROMPT_TOKENS},
+                    },
+                )
+                response.raise_for_status()
+            results["chat"] = {
+                "model": self.default_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "loaded": True,
+            }
+        except Exception as exc:  # noqa: BLE001 - warm-up must never fail startup
+            results["chat"] = {
+                "model": self.default_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "loaded": False,
+                "reason": type(exc).__name__,
+            }
+
+        started = time.perf_counter()
+        try:
+            await self.embed(["warm up"], timeout=timeout)
+            results["embedding"] = {
+                "model": settings.embedding_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "loaded": True,
+            }
+        except Exception as exc:  # noqa: BLE001
+            results["embedding"] = {
+                "model": settings.embedding_model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "loaded": False,
+                "reason": type(exc).__name__,
+            }
+
+        logger.info(
+            "Ollama warm-up: chat_model=%s chat_latency_ms=%s chat_loaded=%s "
+            "embedding_model=%s embedding_latency_ms=%s embedding_loaded=%s",
+            results["chat"]["model"],
+            results["chat"]["latency_ms"],
+            results["chat"]["loaded"],
+            results["embedding"]["model"],
+            results["embedding"]["latency_ms"],
+            results["embedding"]["loaded"],
+        )
+        return results
 
     async def generate(
         self,
