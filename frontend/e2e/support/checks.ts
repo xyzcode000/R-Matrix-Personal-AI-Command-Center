@@ -1,7 +1,10 @@
-import type { Page } from "playwright-core";
+import type { APIRequestContext, Page } from "playwright-core";
 
 export type CheckContext = {
   page: Page;
+  /** Shares the browser's cookies, so it is signed in like the page. */
+  request: APIRequestContext;
+  fixtures: { bill: string; laptop: string; bank: string; billText: string };
   webBaseUrl: string;
   apiBaseUrl: string;
 };

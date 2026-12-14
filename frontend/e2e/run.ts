@@ -13,10 +13,12 @@ import fs from "node:fs";
 import { openEdge } from "./support/browser.ts";
 import { startBackend, type RunningBackend } from "./support/backend.ts";
 import { startWeb, type RunningWeb } from "./support/web.ts";
+import { createFixtures, removeFixtures, type Fixtures } from "./support/fixtures.ts";
 import { smokeChecks } from "./smoke.test.ts";
+import { documentsChecks } from "./documents.test.ts";
 import type { Check } from "./support/checks.ts";
 
-const checks: Check[] = [...smokeChecks];
+const checks: Check[] = [...smokeChecks, ...documentsChecks];
 
 type Result = { name: string; ok: boolean; detail: string };
 
@@ -24,10 +26,13 @@ async function main(): Promise<number> {
   const results: Result[] = [];
   let backend: RunningBackend | null = null;
   let web: RunningWeb | null = null;
+  let fixtures: Fixtures | null = null;
 
   try {
     console.log("starting backend on 8100 …");
     backend = await startBackend();
+
+    fixtures = createFixtures();
 
     console.log("building and serving the frontend on 3100 …");
     web = await startWeb(backend.baseUrl);
@@ -41,11 +46,18 @@ async function main(): Promise<number> {
         try {
           await check.run({
             page: edge.page,
+            request: edge.context.request,
+            fixtures: {
+              bill: fixtures.bill,
+              laptop: fixtures.laptop,
+              bank: fixtures.bank,
+              billText: fixtures.billText,
+            },
             webBaseUrl: web.baseUrl,
             apiBaseUrl: backend.baseUrl,
           });
           results.push({ name: check.name, ok: true, detail: `${Date.now() - started} ms` });
-          console.log(`PASS  ${check.name}`);
+          console.log(`PASS  ${check.name}  (${Math.round((Date.now() - started) / 1000)} s)`);
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           results.push({ name: check.name, ok: false, detail });
@@ -61,6 +73,7 @@ async function main(): Promise<number> {
   } finally {
     await web?.stop();
     await backend?.stop();
+    removeFixtures(fixtures);
     // Screenshots and other run artefacts stay out of the repository.
     fs.rmSync("e2e/.tmp-web.log", { force: true });
   }

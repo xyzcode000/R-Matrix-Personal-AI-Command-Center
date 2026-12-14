@@ -44,5 +44,11 @@ export const UPLOAD_POLL_GIVE_UP_MS = 5 * 60_000;
 export const DEV_AUTO_SESSION_ENABLED =
   process.env.NEXT_PUBLIC_DEV_AUTO_SESSION === "1";
 
+/**
+ * An answer runs on the local model, so it gets longer than the 30 s default.
+ * The screen says so after 10 s instead of giving up.
+ */
+export const ASK_TIMEOUT_MS = 180_000;
+
 /** Debounce for search and filter inputs. */
 export const DEBOUNCE_MS = 300;

@@ -8,7 +8,8 @@
  * tests. Request bodies use the generated types from `schema.ts`.
  */
 
-export type DocumentStatus = "processing" | "ready" | "failed";
+/** "uploaded" is the moment between the row being written and the job starting. */
+export type DocumentStatus = "processing" | "uploaded" | "ready" | "failed";
 export type SemanticIndexState = "ready" | "partial" | "pending";
 
 export type DocumentItem = {
@@ -61,16 +62,26 @@ export type SearchHit = {
   document_id: number;
   document_name: string;
   page_number: number | null;
+  chunk_index: number;
   content: string;
+  section_hint: string | null;
   score: number;
+  from_ocr: boolean | null;
+  match_type: "both" | "semantic" | "keyword";
 };
+
+export type DocumentPage = { page: number | null; chunk_count: number };
 
 export type UploadAccepted = {
   id: number;
-  status: DocumentStatus;
-  job_id: number | null;
+  filename: string;
   display_name: string;
-  [key: string]: unknown;
+  status: DocumentStatus;
+  page_count: number | null;
+  chunk_count: number;
+  file_size: number;
+  mime_type: string;
+  job_id: number | null;
 };
 
 export type BulkDeleteResult = {

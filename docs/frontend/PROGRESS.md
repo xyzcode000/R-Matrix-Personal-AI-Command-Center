@@ -6,8 +6,8 @@ VERIFIED. Do not redo a finished stage.
 | Stage | Status | Date | Commit | Notes |
 |---|---|---|---|---|
 | A. Backend dev session + OpenAPI export | VERIFIED | 2026-12-14 | `41beb4f` | 436 backend tests pass; live HTTP checks against a real server pass; `backend/openapi.json` is deterministic (48 paths, 61 operations). |
-| B. Foundation | VERIFIED | 2026-12-14 | `Frontend stage B` | Build, typecheck, lint and 44 unit tests pass; 5 e2e checks pass in the system Edge against a real backend; reactCompiler kept (build and tests pass). |
-| C. Documents | — | — | — | Not started. |
+| B. Foundation | VERIFIED | 2026-12-14 | `caf0d63` | Build, typecheck, lint and 44 unit tests pass; 5 e2e checks pass in the system Edge against a real backend; reactCompiler kept (build and tests pass). |
+| C. Documents | VERIFIED | 2026-12-14 | `Frontend stage C` | Typecheck, lint, build and 50 unit tests pass; 9 e2e checks pass in Edge against a real backend and the real local model (upload to Ready, ask with a citation that opens the viewer at the cited page, select and delete two documents with a 404 check, scope and `/` shortcut). The OCR path is BLOCKED (no tesseract on this machine). |
 | D. Chat | — | — | — | Not started. |
 | E. Memory and Work | — | — | — | Not started. |
 | F. Dashboard and Status | — | — | — | Not started. |
@@ -78,6 +78,39 @@ to the pytest settings so a future hang dumps stacks instead of stalling.
   say they arrive in a later stage, so no link leads to a 404.
 - Performance budgets (first-load JS, LCP, CLS) are measured in Stage H with the
   CDP run the spec describes.
+
+## Stage C notes
+
+- The screen is `src/components/documents/*`: ask panel (mode switch, scope,
+  in-memory history of the last 10 pairs, Clear), answer view (verification
+  line, warnings, scan banner, citation chips), passages view, upload queue
+  (XHR progress, one file at a time, inline reasons for refused files), list
+  (filter, Select with shift-range, sticky bar, confirm dialog, compact hint),
+  and the viewer drawer (pages, extracted text, `<mark>` on the cited snippet,
+  suggest memories, retry, delete).
+- **Deviations, each with its reason:**
+  - The ask call gets a 180 s timeout instead of the 30 s default, because the
+    local model can take that long; the server's own model timeout is 120 s and
+    answers 503 first, so the client never gives up before the server does.
+  - "Find passages" with more than one document selected sends one request per
+    document and merges by score: `POST /documents/search` takes a single
+    `document_id`, not a list.
+  - The filter box filters the loaded rows, because the API has no name filter;
+    the count line says how many of the loaded rows match.
+  - The scope picker lists the documents that are loaded on this screen.
+- **Measured on this machine:** the first `llama3` call after the model has been
+  evicted takes about 125 s (past the backend's 120 s limit, so the first ask
+  after an upload can answer 503 with "The local model is busy or starting");
+  with the model resident the same call takes about 5 s. The 503 path was seen
+  in a real run, with its correlation id shown in the error state.
+- **Known gap:** there is no original-file preview endpoint, so the viewer shows
+  the extracted text only and says so on the page.
+- **BLOCKED:** the scan path (OCR banner, "Scanned" chip from real OCR) cannot
+  be verified here: `tesseract` is not installed, so an image upload cannot be
+  read. The chip and banner logic is in place and unit-tested only through the
+  payload shape.
+- Screenshots: `docs/frontend/screenshots/documents-1280.png`,
+  `documents-390.png`, `documents-viewer-1280.png` (fictional data).
 
 ## Open issues and environment notes
 

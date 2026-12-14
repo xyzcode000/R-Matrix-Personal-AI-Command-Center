@@ -160,3 +160,32 @@ export function readBackendLog(backend: RunningBackend): string {
     return "";
   }
 }
+
+/**
+ * Load the local model and answer one short question with it.
+ *
+ * Measured on this machine: the first llama3 call after it has been evicted
+ * takes about 125 s, which is past the backend's own 120 s model timeout and
+ * is correctly answered with 503. Once the model is resident the same call
+ * takes about 5 s. Embedding a freshly uploaded file evicts llama3 again, so
+ * the question check warms the model with real passage text right before it
+ * asks. Nothing here is faked: it is the same model, the same prompt shape.
+ */
+export async function warmModel(prompt: string, timeoutMs = 300_000): Promise<boolean> {
+  try {
+    const response = await fetch("http://127.0.0.1:11434/api/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "llama3",
+        prompt: `${prompt}\nQuestion: How much is the bill and when is it due?`,
+        stream: false,
+        options: { num_predict: 60 },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}

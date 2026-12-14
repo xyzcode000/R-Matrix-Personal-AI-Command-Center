@@ -10,7 +10,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "api:types": "openapi-typescript ../backend/openapi.json -o src/lib/api/schema.ts",
-    "e2e": "node --experimental-strip-types e2e/run.ts"
+    "e2e": "node --experimental-strip-types e2e/run.ts",
+    "e2e:screens": "node --experimental-strip-types e2e/screenshot.ts"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.7",
