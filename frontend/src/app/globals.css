@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+/*
+ * Design tokens. Named so a dark theme can be added later by re-pointing the
+ * semantic names, without touching a component.
+ */
+@theme {
+  --color-linen: #e7e0cb;
+  --color-bone: #f1ecdc;
+  --color-walnut: #2a1e17;
+  --color-clay: #7a351d;
+  --color-sage: #6f7552;
+  --color-amber: #c79a58;
+
+  /* Derived: walnut at 14% and 68%. Never a raw colour in a component. */
+  --color-line: rgb(42 30 23 / 14%);
+  --color-muted: rgb(42 30 23 / 68%);
+  --color-on-dark: #f1ecdc;
+  --color-on-dark-muted: rgb(241 236 220 / 72%);
+
+  --radius-control: 10px;
+  --radius-panel: 14px;
+
+  --font-display: var(--font-instrument-serif), ui-serif, Georgia, serif;
+  --font-sans: var(--font-hanken-grotesk), ui-sans-serif, system-ui, sans-serif;
+
+  /* Motion: only these durations exist inside the app. */
+  --motion-100: 100ms;
+  --motion-150: 150ms;
+  --motion-200: 200ms;
+  --motion-300: 300ms;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-linen);
+    color: var(--color-walnut);
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.6;
+    min-height: 100dvh;
+  }
+
+  ::selection {
+    background-color: rgb(199 154 88 / 35%);
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 400;
+    letter-spacing: -0.01em;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-clay);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+
+  /* Tabular numbers in tables and time columns. */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The skip link is visible only while focused. */
+  .skip-link {
+    position: absolute;
+    left: -9999px;
+    top: 0.5rem;
+    z-index: 60;
+    background-color: var(--color-bone);
+    color: var(--color-walnut);
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-control);
+  }
+
+  .skip-link:focus {
+    left: 0.75rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer utilities {
+  /* A skeleton shimmer is one of the two allowed infinite loops. */
+  .skeleton-shimmer {
+    background-color: rgb(42 30 23 / 8%);
+    background-image: linear-gradient(
+      90deg,
+      rgb(42 30 23 / 0%) 0%,
+      rgb(241 236 220 / 45%) 50%,
+      rgb(42 30 23 / 0%) 100%
+    );
+    background-size: 200% 100%;
+    animation: rmx-shimmer 1.4s ease-in-out infinite;
+  }
+
+  @keyframes rmx-shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+}

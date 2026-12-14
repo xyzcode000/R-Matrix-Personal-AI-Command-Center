@@ -5,8 +5,8 @@ VERIFIED. Do not redo a finished stage.
 
 | Stage | Status | Date | Commit | Notes |
 |---|---|---|---|---|
-| A. Backend dev session + OpenAPI export | VERIFIED | 2026-12-14 | `Frontend stage A` (hash recorded in the Stage B commit) | 436 backend tests pass; live HTTP checks against a real server pass; `backend/openapi.json` is deterministic (48 paths, 61 operations). |
-| B. Foundation | — | — | — | Not started. |
+| A. Backend dev session + OpenAPI export | VERIFIED | 2026-12-14 | `41beb4f` | 436 backend tests pass; live HTTP checks against a real server pass; `backend/openapi.json` is deterministic (48 paths, 61 operations). |
+| B. Foundation | VERIFIED | 2026-12-14 | `Frontend stage B` | Build, typecheck, lint and 44 unit tests pass; 5 e2e checks pass in the system Edge against a real backend; reactCompiler kept (build and tests pass). |
 | C. Documents | — | — | — | Not started. |
 | D. Chat | — | — | — | Not started. |
 | E. Memory and Work | — | — | — | Not started. |
@@ -44,6 +44,40 @@ to the pytest settings so a future hang dumps stacks instead of stalling.
   head` was run and one owner was created with `scripts/bootstrap_owner.py`; the
   generated password is in `C:/dev/_probe/owner_credentials.txt`, outside the
   repo, and is not printed anywhere.
+
+## Stage B notes
+
+- Stack: next 16.5.1, react/react-dom 19.3.1, tailwindcss 4.3.3, motion 15.0.2,
+  @tanstack/react-query 5.108.7, playwright-core 1.66.0, plus
+  @tanstack/react-virtual, lucide-react, react-markdown + remark-gfm, vitest
+  5.1.2, openapi-typescript 7.13.0, @axe-core/playwright 4.14.1. The lockfile is
+  committed. `babel-plugin-react-compiler` 1.0.0 is the only extra dev package,
+  needed for `reactCompiler: true`.
+- **Contrast measured** (WCAG 2.1, sRGB): body text 12.28:1 on linen and 13.71:1
+  on bone; secondary text (walnut at 68%) 4.95:1 on linen and 5.20:1 on bone;
+  clay links 6.76:1 on linen; button label (bone on clay) 7.55:1; text on the
+  dark ending 13.71:1 and its secondary text 7.69:1; focus ring 6.76:1 on linen
+  and 6.32:1 on dark (needs 3:1). Every pair passes the 4.5:1 floor.
+- Fonts are downloaded at build time by `next/font/google` and served from
+  `/_next/static/media/*.woff2`; the built CSS has no `googleapis.com` or
+  `gstatic.com` URL (only a Turbopack cache artefact and a source map mention
+  them, and neither is served).
+- `backend/openapi.json` has request schemas only: the routes answer `-> dict`,
+  so `src/lib/api/types.ts` holds response types written from the payload
+  builders and checked by the e2e tests. This is a spec/openapi discrepancy to
+  repeat in the final report.
+- The dev-session response type is declared by hand (`DevSessionInfo`), because
+  the exported OpenAPI file is generated with the flag off.
+- E2E harness: temporary directory, `alembic upgrade head`, a throwaway owner
+  with a random password held in the harness process, backend on 8100 (dev
+  session on, Telegram empty, `ALLOWED_ORIGINS=http://localhost:3100`), built
+  frontend on 3100, system Edge via `playwright-core`. Teardown kills both
+  processes and deletes the temporary directory.
+- The landing route `/` is a temporary entry page (wordmark, one Enter link);
+  Stage G replaces it with the real landing experience. The other five screens
+  say they arrive in a later stage, so no link leads to a 404.
+- Performance budgets (first-load JS, LCP, CLS) are measured in Stage H with the
+  CDP run the spec describes.
 
 ## Open issues and environment notes
 
