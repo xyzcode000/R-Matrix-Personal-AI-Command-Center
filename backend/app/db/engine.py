@@ -91,6 +91,21 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return async_session_factory
 
 
+async def dispose_engine() -> None:
+    """Close every pooled connection at shutdown.
+
+    Called once from the app's shutdown, so no SQLite connection outlives the
+    event loop that opened it. Safe to call more than once, and a disposed
+    engine opens new connections if a later request needs one.
+    """
+    try:
+        await engine.dispose()
+    except Exception as exc:  # noqa: BLE001 - shutdown must never raise
+        logger.warning(
+            "Database engine did not dispose cleanly (%s)", type(exc).__name__
+        )
+
+
 async def get_db() -> AsyncIterator[AsyncSession]:
     """Yield a session and always close it (FastAPI dependency generator).
 

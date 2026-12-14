@@ -21,6 +21,11 @@ settings = get_settings()
 
 # A crashed worker waits this long before its loop starts again.
 RESTART_DELAY_SECONDS = 60
+# Shutdown lets a poll that is already running finish for this long before it
+# cancels it. Cancelling a poll in the middle of a database command left an
+# aiosqlite connection whose worker thread had stopped, and the event loop then
+# waited forever for that connection to close (a hung process exit).
+SHUTDOWN_WAIT_SECONDS = 5.0
 # A job still "running" after this long cannot belong to a live process.
 STALE_RUNNING_MINUTES = 10
 REMINDER_SUBJECT_PREFIX = "R Matrix reminder"
@@ -191,8 +196,13 @@ class JobWorker:
             )
             self._fallback_task = asyncio.create_task(self._loop_forever())
 
-    def stop(self) -> None:
-        """Stop polling; pending jobs stay in the database untouched."""
+    async def stop(self) -> None:
+        """Stop polling; pending jobs stay in the database untouched.
+
+        An in-flight kick poll is allowed to finish (up to
+        ``SHUTDOWN_WAIT_SECONDS``) before it is cancelled, so no database
+        command is abandoned half-way through.
+        """
         self._running = False
         if self._scheduler is not None:
             try:
@@ -207,8 +217,13 @@ class JobWorker:
             self._fallback_task.cancel()
             self._fallback_task = None
         if self._kick_task is not None:
-            self._kick_task.cancel()
-            self._kick_task = None
+            kick, self._kick_task = self._kick_task, None
+            if not kick.done():
+                _done, pending = await asyncio.wait(
+                    {kick}, timeout=SHUTDOWN_WAIT_SECONDS
+                )
+                for still_running in pending:
+                    still_running.cancel()
         logger.info("Job worker stopped.")
 
     def kick(self) -> None:

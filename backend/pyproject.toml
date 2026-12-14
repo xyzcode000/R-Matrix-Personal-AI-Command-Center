@@ -43,6 +43,9 @@ dev = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# A hang used to stall a run with no output. After two minutes pytest dumps
+# every thread's stack and fails the run, so the cause is visible instead.
+faulthandler_timeout = 120
 
 [tool.ruff]
 line-length = 100

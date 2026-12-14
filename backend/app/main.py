@@ -22,7 +22,7 @@ from app.core.browser_security import add_browser_security
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.db import async_session_factory, get_session_factory
+from app.db import async_session_factory, dispose_engine, get_session_factory
 from app.services.ai.ollama_provider import OllamaProvider
 from app.workers.job_runner import JobWorker, recover_stale_jobs
 
@@ -67,9 +67,12 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        worker.stop()
+        # Awaited: an in-flight poll finishes before the loop closes.
+        await worker.stop()
         if not warm_up.done():
             warm_up.cancel()
+        # No database connection may outlive this loop.
+        await dispose_engine()
         logger.info("R Matrix shutting down cleanly.")
 
 
