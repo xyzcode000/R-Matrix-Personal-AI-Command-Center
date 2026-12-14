@@ -12,6 +12,7 @@ from sqlalchemy import text
 from app.api.v1.agents import router as agents_router
 from app.api.v1.auth import router as auth_router
 from app.api.v1.chat import conversation_router, quick_router
+from app.api.v1.dev import install_dev_session_routes
 from app.api.v1.documents import router as documents_router
 from app.api.v1.memory import router as memory_router
 from app.api.v1.research import router as research_router
@@ -20,6 +21,11 @@ from app.api.v1.telegram import router as telegram_router
 from app.api.v1.work import router as work_router
 from app.core.browser_security import add_browser_security
 from app.core.config import get_settings
+from app.core.dev_session import (
+    dev_auto_session_is_enabled,
+    ensure_dev_auto_session_settings,
+    log_dev_auto_session_warning,
+)
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.db import async_session_factory, dispose_engine, get_session_factory
@@ -27,6 +33,9 @@ from app.services.ai.ollama_provider import OllamaProvider
 from app.workers.job_runner import JobWorker, recover_stale_jobs
 
 settings = get_settings()
+# A dev session outside development, or off loopback, stops the app here rather
+# than serving an unauthenticated path on a network interface.
+ensure_dev_auto_session_settings(settings)
 configure_logging(settings.app_env)
 logger = logging.getLogger("r_matrix")
 
@@ -52,6 +61,7 @@ async def lifespan(app: FastAPI):
         f"R Matrix starting — env={settings.app_env} "
         f"version={VERSION}"
     )
+    log_dev_auto_session_warning(settings)
     # The queue is the jobs table, so starting or stopping this worker never
     # loses queued work: a restart finds the same pending rows.
     session_factory = _worker_session_factory()
@@ -110,6 +120,9 @@ app.include_router(work_router)
 app.include_router(agents_router)
 app.include_router(system_router)
 app.include_router(telegram_router)
+# The development session exists only when it is switched on: with the flag off
+# there is no such path at all and it answers 404.
+install_dev_session_routes(app)
 
 
 @app.get("/health", include_in_schema=False)
@@ -171,4 +184,7 @@ async def health_detailed():
             "provider": "tavily",
             "configured": bool(settings.tavily_api_key.strip()),
         },
+        # True only when sign-in is actually skipped (flag, environment and
+        # loopback host all agree), so the frontend can show an honest banner.
+        "dev_auto_session": dev_auto_session_is_enabled(settings),
     })

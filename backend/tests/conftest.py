@@ -7,6 +7,10 @@ from collections.abc import AsyncIterator, Iterator
 # Set before app.main is imported: the startup warm-up would otherwise load the
 # real Ollama models on every test that opens the lifespan.
 os.environ.setdefault("OLLAMA_WARM_UP_ON_STARTUP", "0")
+# Forced, not setdefault: the suite always tests the shipped default (no dev
+# session route). A developer's .env or shell must not put an unauthenticated
+# route into every test app. The flag-on tests mount the same router themselves.
+os.environ["DEV_AUTO_SESSION"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient

@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     # NoDecode: keep the raw env string so the validator below can split it,
     # instead of pydantic-settings trying (and failing) to JSON-decode it.
     allowed_origins: Annotated[list[str], NoDecode] = ["http://localhost:3000"]
+    # Local frontend development only: POST /api/v1/dev/session signs the owner
+    # in without a password. Refused unless APP_ENV=development and APP_HOST is
+    # loopback. DELETE when the login screen ships
+    # (docs/frontend/LOGIN_LATER.md).
+    dev_auto_session: bool = False
 
     # Database
     database_url: str

@@ -166,6 +166,34 @@ can miss it until that job finishes.
 
 ---
 
+### 2.10 Dev auto-session (temporary, remove when login ships)
+The frontend has no login screen yet (M10 Stage A), so one dev-only route
+creates a real session: `POST /api/v1/dev/session`.
+
+- **Gate:** the route exists only when `DEV_AUTO_SESSION=true`, `APP_ENV` is
+  `development` and `APP_HOST` is `127.0.0.1`, `localhost` or `::1`. With the
+  flag off the path is not registered at all and answers `404`. With the flag
+  on outside that setup the app refuses to start (`RuntimeError` while
+  `app.main` is imported).
+- **What it does:** finds the single owner, inserts an ordinary session row with
+  a 12-hour lifetime, sets the ordinary `r_matrix_session` cookie with the same
+  flags as a real login, and returns `{authenticated, expires_at, csrf_token,
+  dev_session}`. CSRF still applies to every later write; only the route itself
+  is token-exempt (its Origin is still checked), exactly like `/auth/login`.
+- **Guards kept:** the login rate limiter applies, an audit event
+  (`actor=dev`, `action=dev_session_created`) is written, and
+  `require_auth` plus the real login code are untouched. `GET /api/v1/health`
+  reports `dev_auto_session` so a client can show that sign-in is skipped.
+- **Impact:** anyone who can reach the loopback port can obtain a session
+  without a password while the flag is on. That is the point of the flag, and
+  why it is refused outside development on loopback.
+- **Removal:** delete `app/api/v1/dev.py`, `app/core/dev_session.py`, the
+  setting in `app/core/config.py`, the health field, the CSRF exempt path, the
+  startup call in `app/main.py`, its tests and the Status banner when the login
+  screen ships. `docs/frontend/LOGIN_LATER.md` lists the same files.
+
+---
+
 ## 3. Security notes
 
 - **Rate-limit state is per process.** `login_limiter` / `otp_limiter` are

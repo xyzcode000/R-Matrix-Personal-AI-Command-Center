@@ -26,6 +26,10 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 CSRF_TOKEN_EXEMPT_PATHS = frozenset({
     "/api/v1/auth/login",
     "/api/v1/auth/verify-otp",
+    # Dev-only session route (M10 Stage A): there is no session before it, so it
+    # cannot send a token. Its Origin is still checked. The route exists only
+    # when DEV_AUTO_SESSION is on; see app/api/v1/dev.py.
+    "/api/v1/dev/session",
 })
 # The webhook authenticates with its own shared secret and is called by
 # Telegram, which sends no Origin and no cookie.
