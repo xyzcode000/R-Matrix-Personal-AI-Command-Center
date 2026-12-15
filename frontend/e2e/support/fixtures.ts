@@ -1,13 +1,21 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { PYTHON } from "./config.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 export type Fixtures = {
   dir: string;
   bill: string;
   laptop: string;
   bank: string;
+  scan: string;
   billText: string;
+  scanText: string;
 };
 
 /** Fictional documents, written to a temporary directory for the uploads. */
@@ -16,6 +24,7 @@ export function createFixtures(): Fixtures {
   const bill = path.join(dir, "electricity-bill.txt");
   const laptop = path.join(dir, "laptop-invoice.txt");
   const bank = path.join(dir, "bank-summary.txt");
+  const scan = path.join(dir, "library-card.png");
 
   const billText = [
     "Krishna Power Board",
@@ -52,7 +61,20 @@ export function createFixtures(): Fixtures {
     "utf8",
   );
 
-  return { dir, bill, laptop, bank, billText };
+  // A real image with printed text, so the backend OCR path is exercised.
+  const scanText = [
+    "Mountain View Library",
+    "Library card number: 4471 2290",
+    "Valid until 31 December 2027",
+  ].join("\n");
+  const made = spawnSync(PYTHON, [path.join(here, "make_scan.py"), scan], {
+    encoding: "utf8",
+  });
+  if (made.status !== 0) {
+    throw new Error(`could not generate the scan fixture:\n${made.stdout}\n${made.stderr}`);
+  }
+
+  return { dir, bill, laptop, bank, scan, billText, scanText };
 }
 
 export function removeFixtures(fixtures: Fixtures | null): void {

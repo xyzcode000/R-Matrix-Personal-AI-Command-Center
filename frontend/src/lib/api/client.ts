@@ -49,6 +49,11 @@ export function currentCsrfToken(): string | null {
   return tokenSource?.getToken() ?? null;
 }
 
+/** Re-establish the session once; returns the new CSRF token, or null. */
+export function reestablishSessionOnce(): Promise<string | null> {
+  return refreshOnce();
+}
+
 async function refreshOnce(): Promise<string | null> {
   if (!tokenSource) return null;
   if (!refreshInFlight) {
@@ -62,7 +67,7 @@ async function refreshOnce(): Promise<string | null> {
   return refreshInFlight;
 }
 
-async function toApiError(response: Response): Promise<ApiError> {
+export async function errorFromResponse(response: Response): Promise<ApiError> {
   let code = "http_error";
   let message = `The server answered ${response.status}.`;
   let correlationId: string | null = null;
@@ -150,7 +155,7 @@ export async function apiFetch<T>(
   }
 
   if (!response.ok) {
-    const error = await toApiError(response);
+    const error = await errorFromResponse(response);
     if (allowRetry && (error.status === 401 || error.code === "csrf_failed")) {
       const token = await refreshOnce();
       if (token) return apiFetch<T>(path, init, false);

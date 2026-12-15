@@ -1,16 +1,9 @@
 import type { Metadata } from "next";
 
+import { ChatScreen } from "@/components/chat/chat-screen";
+
 export const metadata: Metadata = { title: "Chat" };
 
 export default function ChatPage() {
-  return (
-    <div className="flex flex-col gap-6">
-      <h1 tabIndex={-1} className="text-[2.25rem] leading-tight outline-none">
-        Chat
-      </h1>
-      <p className="max-w-[68ch] text-sm text-muted">
-        This screen arrives in a later stage of the frontend work.
-      </p>
-    </div>
-  );
+  return <ChatScreen />;
 }

@@ -16,9 +16,10 @@ import { startWeb, type RunningWeb } from "./support/web.ts";
 import { createFixtures, removeFixtures, type Fixtures } from "./support/fixtures.ts";
 import { smokeChecks } from "./smoke.test.ts";
 import { documentsChecks } from "./documents.test.ts";
+import { chatChecks } from "./chat.test.ts";
 import type { Check } from "./support/checks.ts";
 
-const checks: Check[] = [...smokeChecks, ...documentsChecks];
+const checks: Check[] = [...smokeChecks, ...documentsChecks, ...chatChecks];
 
 type Result = { name: string; ok: boolean; detail: string };
 
@@ -51,7 +52,9 @@ async function main(): Promise<number> {
               bill: fixtures.bill,
               laptop: fixtures.laptop,
               bank: fixtures.bank,
+              scan: fixtures.scan,
               billText: fixtures.billText,
+              scanText: fixtures.scanText,
             },
             webBaseUrl: web.baseUrl,
             apiBaseUrl: backend.baseUrl,

@@ -4,7 +4,14 @@ export type CheckContext = {
   page: Page;
   /** Shares the browser's cookies, so it is signed in like the page. */
   request: APIRequestContext;
-  fixtures: { bill: string; laptop: string; bank: string; billText: string };
+  fixtures: {
+    bill: string;
+    laptop: string;
+    bank: string;
+    scan: string;
+    billText: string;
+    scanText: string;
+  };
   webBaseUrl: string;
   apiBaseUrl: string;
 };

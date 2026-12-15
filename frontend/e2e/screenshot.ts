@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { openEdge } from "./support/browser.ts";
-import { startBackend } from "./support/backend.ts";
+import { startBackend, warmModel } from "./support/backend.ts";
 import { createFixtures, removeFixtures } from "./support/fixtures.ts";
 import { FRONTEND_DIR } from "./support/config.ts";
 import { startWeb } from "./support/web.ts";
@@ -56,7 +56,44 @@ async function main(): Promise<number> {
     await page.getByRole("button", { name: "Upload", exact: true }).waitFor();
     await page.screenshot({ path: path.join(OUT, "documents-390.png") });
 
-    console.log(`saved 3 screenshots to ${OUT}`);
+    // Chat: one real reply, then the same thread at desktop and phone widths.
+    await warmModel(fixtures.billText);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${web.baseUrl}/chat`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "New chat", exact: true }).first().click();
+    const message = page.getByLabel("Message", { exact: true });
+    await message.waitFor({ state: "visible", timeout: 20_000 });
+    await message.fill("What is the total and due date on my electricity bill?");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await page
+      .locator('article[data-turn-phase="streaming"]')
+      .waitFor({ state: "visible", timeout: 30_000 });
+    await page
+      .locator('article[data-turn-phase]')
+      .waitFor({ state: "detached", timeout: 240_000 });
+    await page.locator('article[data-role="assistant"]').last().waitFor({ state: "visible" });
+    await page.waitForFunction(() => {
+      const items = document.querySelectorAll('article[data-role="assistant"]');
+      const last = items[items.length - 1];
+      const text = last ? (last.textContent ?? "").replace(/^Assistant\s*/, "").trim() : "";
+      return text.length > 10;
+    }, undefined, { timeout: 30_000 });
+    await page.screenshot({ path: path.join(OUT, "chat-1280.png") });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${web.baseUrl}/chat`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: /New Conversation/ }).first().click();
+    await page.getByLabel("Message", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
+    await page.locator('article[data-role="assistant"]').last().waitFor({ state: "visible" });
+    await page.waitForFunction(() => {
+      const items = document.querySelectorAll('article[data-role="assistant"]');
+      const last = items[items.length - 1];
+      const text = last ? (last.textContent ?? "").replace(/^Assistant\s*/, "").trim() : "";
+      return text.length > 10;
+    }, undefined, { timeout: 30_000 });
+    await page.screenshot({ path: path.join(OUT, "chat-390.png") });
+
+    console.log(`saved 5 screenshots to ${OUT}`);
     return 0;
   } finally {
     await edge?.close();

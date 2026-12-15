@@ -7,8 +7,8 @@ VERIFIED. Do not redo a finished stage.
 |---|---|---|---|---|
 | A. Backend dev session + OpenAPI export | VERIFIED | 2026-12-14 | `41beb4f` | 436 backend tests pass; live HTTP checks against a real server pass; `backend/openapi.json` is deterministic (48 paths, 61 operations). |
 | B. Foundation | VERIFIED | 2026-12-14 | `caf0d63` | Build, typecheck, lint and 44 unit tests pass; 5 e2e checks pass in the system Edge against a real backend; reactCompiler kept (build and tests pass). |
-| C. Documents | VERIFIED | 2026-12-14 | `Frontend stage C` | Typecheck, lint, build and 50 unit tests pass; 9 e2e checks pass in Edge against a real backend and the real local model (upload to Ready, ask with a citation that opens the viewer at the cited page, select and delete two documents with a 404 check, scope and `/` shortcut). The OCR path is BLOCKED (no tesseract on this machine). |
-| D. Chat | — | — | — | Not started. |
+| C. Documents | VERIFIED | 2026-12-14 | `02fadab` | Typecheck, lint, build and 50 unit tests pass; e2e checks pass in Edge against a real backend and the real local model (upload to Ready, ask with a citation that opens the viewer at the cited page, select and delete two documents with a 404 check, scope and `/` shortcut). The OCR scan path is VERIFIED on 2026-12-15: a generated PNG is read by the real Tesseract binary, the row shows the Scanned chip and the answer shows the scan banner (see Stage D notes). |
+| D. Chat | VERIFIED | 2026-12-15 | `Frontend stage D` | Typecheck, lint, build, 50 unit tests and 13 e2e checks pass (5 smoke, 5 documents including OCR scan, 3 chat: stream grows token by token and is saved, Stop, select and delete two chats with a 404 check). Screenshots: `chat-1280.png`, `chat-390.png`. |
 | E. Memory and Work | — | — | — | Not started. |
 | F. Dashboard and Status | — | — | — | Not started. |
 | G. Landing | — | — | — | Not started. |
@@ -105,12 +105,66 @@ to the pytest settings so a future hang dumps stacks instead of stalling.
   in a real run, with its correlation id shown in the error state.
 - **Known gap:** there is no original-file preview endpoint, so the viewer shows
   the extracted text only and says so on the page.
-- **BLOCKED:** the scan path (OCR banner, "Scanned" chip from real OCR) cannot
-  be verified here: `tesseract` is not installed, so an image upload cannot be
-  read. The chip and banner logic is in place and unit-tested only through the
-  payload shape.
+- **Scan path (OCR) VERIFIED on 2026-12-15:** Tesseract is installed at
+  `C:\Program Files\Tesseract-OCR\tesseract.exe`, which is not on PATH but is
+  found by `app.services.documents.extractors.find_tesseract()` (it returns the
+  absolute path). The e2e harness generates a PNG with printed text through
+  Pillow (`e2e/support/make_scan.py`), uploads it, and sees `Ready`, the
+  "Scanned" chip, `has_ocr: true` from the API, the banner "This came from a
+  scan. Check the original before relying on it." and "Checked against your
+  documents" in the answer. No BLOCKED item remains for OCR.
 - Screenshots: `docs/frontend/screenshots/documents-1280.png`,
   `documents-390.png`, `documents-viewer-1280.png` (fictional data).
+
+## Stage D notes
+
+- Chat screen (`src/components/chat/*`, `src/lib/api/chat.ts`,
+  `src/lib/chat/hooks.ts`): two panes on desktop (conversation list and
+  thread), one pane at a time on phones (list, then thread with "All chats").
+  Conversation list is newest first, paginated by 50 with "Show more", Select
+  mode with shift-range, sticky bar and confirm dialog (focus on Cancel,
+  "Memories that were saved from these chats are kept."), optimistic bulk delete
+  with rollback. Thread renders assistant messages through a dynamically
+  imported markdown renderer (no raw HTML, links only for http/https with
+  `noopener noreferrer`, markdown images suppressed), a Copy button per
+  message, IST time on hover or focus. Composer: Enter sends, Shift+Enter new
+  line, 32,000 character limit with a counter from 30,000, Send becomes Stop
+  while streaming. SSE stream uses the tested `src/lib/sse.ts` parser. Optimistic
+  user bubble; "Thinking" with an elapsed-seconds counter after 3 s; stream
+  `[ERROR: ...]` or HTTP 503 shows the message in the bubble with Retry and puts
+  the user's text back in the box; auto-scroll follows tokens only while at the
+  bottom, otherwise "Jump to latest" appears.
+- **Deviations, each with its reason:**
+  - The backend keeps the default title "New Conversation" (it does not
+    auto-title a chat), so the list shows that title as the API sends it.
+  - The backend emits each line of a model chunk as its own SSE event, so a
+    single newline inside one streamed chunk cannot be told apart from separate
+    tokens while streaming. The reply is re-fetched from
+    `GET /conversations/{id}/messages` after `[DONE]`, so the saved message
+    renders exactly; the streaming bubble appends token text as it arrives.
+  - Errors during a stream (including a busy local model) arrive as
+    `data: [ERROR: ...]` with HTTP 200, because the backend catches them inside
+    the stream. They show the server's message with Retry; a plain HTTP 503 is
+    mapped to "The local model is busy or starting. Try again in a moment.".
+  - Messages are loaded up to the API maximum (500) with no message pagination
+    controls; the spec asks for chat list pagination, not message paging.
+  - Stop aborts the request and keeps the partial text in memory with a
+    "Stopped" note; it is not saved as an answer.
+- E2E checks added in `e2e/chat.test.ts`: create a chat and assert the reply
+  text grows across several samples and is saved (API check); Stop aborts and
+  Send returns; select two chats, confirm dialog focus and wording, delete and
+  check 404 in the API. Screenshots: `chat-1280.png`, `chat-390.png`.
+- `docs/frontend/RUN_LOCAL.md` was added and checked by starting the backend on
+  8000 and `npm run dev` on 3000, then loading `http://localhost:3000/documents`
+  in the system Edge (HTTP 200, title "Documents · R Matrix", ask box and list
+  present, signed in through the dev session); both were then stopped.
+  `DEV_AUTO_SESSION=true` was added to `backend/.env` (git-ignored) and
+  `frontend/.env.local` was created (git-ignored) with `NEXT_PUBLIC_API_BASE`
+  and `NEXT_PUBLIC_DEV_AUTO_SESSION=1`. The generated owner password file is
+  `C:/dev/_probe/owner_credentials.txt` (outside the repo and outside OneDrive);
+  the owner account was not changed.
+- `frontend/AGENTS.md` is generated by Next.js 16 (`next dev`/`next build`); it
+  is committed with this stage so the tree stays clean.
 
 ## Open issues and environment notes
 

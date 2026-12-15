@@ -7,6 +7,7 @@ type ApiDocument = {
   status: string;
   chunk_count: number;
   page_count: number | null;
+  has_ocr: boolean | null;
 };
 
 function rowFor(page: import("playwright-core").Page, name: string) {
@@ -165,6 +166,50 @@ export const documentsChecks: Check[] = [
       await page.getByRole("dialog").getByRole("button", { name: "All documents" }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Done", exact: true }).click();
       await page.getByRole("button", { name: "Scope: All documents" }).waitFor();
+    },
+  },
+  {
+    name: "a generated scan is read by OCR, marked Scanned, and its answer carries the scan banner",
+    async run({ page, request, apiBaseUrl, webBaseUrl, fixtures }) {
+      await page.goto(`${webBaseUrl}/documents`, { waitUntil: "networkidle" });
+
+      await page.locator('input[type="file"]').setInputFiles(fixtures.scan);
+
+      const row = rowFor(page, "library-card.png");
+      await row.waitFor({ state: "visible", timeout: 60_000 });
+      await row.getByText("Ready", { exact: true }).waitFor({ timeout: 180_000 });
+      await row.getByText("Scanned", { exact: true }).waitFor({ timeout: 10_000 });
+
+      const listed = (await (
+        await request.get(`${apiBaseUrl}/api/v1/documents`)
+      ).json()) as ApiDocument[];
+      const stored = listed.find((entry) => entry.display_name === "library-card.png");
+      expect(stored, "the uploaded scan must be in the API");
+      expectEqual(stored.status, "ready", "the stored status of the scan");
+      expectEqual(stored.has_ocr, true, "the API must mark the scan as OCR text");
+      expect(stored.chunk_count > 0, "OCR text must be split into chunks");
+
+      // Embedding the upload evicted the model; load it again before asking.
+      const warm = await warmModel(fixtures.scanText);
+      if (!warm) throw new Error("the local model could not be loaded, so no scan answer can be tried");
+
+      await page.getByRole("button", { name: "Scope: All documents" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByText("Choose documents").waitFor();
+      await dialog.getByRole("checkbox", { name: "library-card.png" }).check();
+      await dialog.getByRole("button", { name: "Done", exact: true }).click();
+
+      await page.locator("#ask-input").fill("What is the library card number?");
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+
+      await page
+        .getByText("This came from a scan. Check the original before relying on it.", {
+          exact: true,
+        })
+        .waitFor({ state: "visible", timeout: 180_000 });
+
+      await page.getByText("Checked against your documents", { exact: true }).waitFor({ timeout: 60_000 });
+      await page.getByRole("heading", { name: "Sources" }).waitFor({ timeout: 10_000 });
     },
   },
 ];

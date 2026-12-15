@@ -122,6 +122,20 @@ export type ChatReply = {
   [key: string]: unknown;
 };
 
+export type ConversationCreated = {
+  id: number;
+  title: string;
+  created_at: string | null;
+  model_name: string | null;
+};
+
+export type BulkConversationDeleteResult = {
+  deleted: number[];
+  not_found: number[];
+  failed: number[];
+  memory_items_kept: number;
+};
+
 export type MemoryCategory =
   | "profile"
   | "project"
