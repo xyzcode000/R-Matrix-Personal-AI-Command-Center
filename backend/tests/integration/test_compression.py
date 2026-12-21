@@ -90,6 +90,7 @@ def test_event_stream_is_not_compressed_or_buffered(auth_client, monkeypatch) ->
         message,  # noqa: ANN001
         model=None,
         stream=False,
+        session_factory=None,
     ):
         async def _source():
             for index in range(6):
@@ -109,6 +110,8 @@ def test_event_stream_is_not_compressed_or_buffered(auth_client, monkeypatch) ->
         assert response.status_code == 200
         assert "text/event-stream" in response.headers["content-type"]
         assert "content-encoding" not in response.headers
+        # Proxies must not gzip-buffer the stream either.
+        assert "no-transform" in response.headers["cache-control"]
         body = "".join(response.iter_text())
 
     # Every chunk arrived, in order, uncompressed.

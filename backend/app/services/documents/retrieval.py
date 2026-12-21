@@ -161,11 +161,26 @@ async def search_documents(
         keywords = _keywords(query)
         targets = [document_id] if document_id is not None else document_ids
 
-        semantic, semantic_available = await _semantic_matches(
-            owner_id, query, db_session, targets
-        )
-        if not keywords and not semantic:
+        # No chunks means nothing to search. Check before calling the embedding
+        # model so an empty vault never pays for an external call.
+        if not await DocumentChunkRepository().has_live_chunks(
+            db_session, owner_id, document_ids=targets
+        ):
             return SearchResults([], mode="keyword")
+
+        semantic: list[tuple[float, DocumentChunk]] = []
+        semantic_available = False
+        # Only embed the question when stored vectors exist to compare with.
+        if await ChunkEmbeddingRepository().has_vectors(
+            db_session, owner_id, settings.embedding_model, document_ids=targets
+        ):
+            semantic, semantic_available = await _semantic_matches(
+                owner_id, query, db_session, targets
+            )
+        if not keywords and not semantic:
+            return SearchResults(
+                [], mode="hybrid" if semantic_available else "keyword"
+            )
 
         keyword = await _keyword_matches(owner_id, keywords, db_session, targets)
         if not semantic and not keyword:
@@ -268,10 +283,16 @@ async def build_document_context(
         logger.debug(
             "Document context: excerpts=%s mode=%s", len(results), results.mode
         )
-        return "Relevant document excerpts:\n" + "\n---\n".join(
-            f"[{result['document_name']}, page {result['page_number']}]\n"
-            f"{result['content']}"
-            for result in results
+        return (
+            "Relevant document excerpts:\n"
+            "Use these excerpts only for facts they contain. When you use one, "
+            "cite its document label and page. If they do not contain the answer, "
+            "say so and do not invent document facts.\n"
+            + "\n---\n".join(
+                f"[{result['document_name']}, page {result['page_number']}]\n"
+                f"{result['content']}"
+                for result in results
+            )
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning("Document context build failed: %s", type(exc).__name__)

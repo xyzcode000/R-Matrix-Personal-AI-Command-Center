@@ -196,6 +196,27 @@ class DocumentChunkRepository(BaseRepository[DocumentChunk]):
         chunk.index_status = "indexed"
         await session.flush()
 
+    async def has_live_chunks(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        document_ids: list[int] | None = None,
+    ) -> bool:
+        """True when this owner has at least one indexed chunk in a live document."""
+        statement = (
+            select(DocumentChunk.id)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.owner_id == owner_id,
+                DocumentChunk.index_status == "indexed",
+                Document.deleted_at.is_(None),
+            )
+        )
+        if document_ids:
+            statement = statement.where(DocumentChunk.document_id.in_(document_ids))
+        result = await session.execute(statement.limit(1))
+        return result.first() is not None
+
     async def get_live_by_owner(
         self,
         session: AsyncSession,
@@ -307,6 +328,30 @@ class ChunkEmbeddingRepository(BaseRepository[ChunkEmbedding]):
         row.dim = dim
         row.vector = vector
         await session.flush()
+
+    async def has_vectors(
+        self,
+        session: AsyncSession,
+        owner_id: int,
+        model: str,
+        document_ids: list[int] | None = None,
+    ) -> bool:
+        """True when at least one live chunk has a vector for this model."""
+        statement = (
+            select(ChunkEmbedding.id)
+            .join(DocumentChunk, DocumentChunk.id == ChunkEmbedding.chunk_id)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                ChunkEmbedding.owner_id == owner_id,
+                ChunkEmbedding.model == model,
+                DocumentChunk.index_status == "indexed",
+                Document.deleted_at.is_(None),
+            )
+        )
+        if document_ids:
+            statement = statement.where(DocumentChunk.document_id.in_(document_ids))
+        result = await session.execute(statement.limit(1))
+        return result.first() is not None
 
     async def list_owner_vectors(
         self,

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import get_settings
 from app.core.errors import NotFoundError, ServiceUnavailableError
@@ -33,6 +35,58 @@ SYSTEM_PROMPT_TEMPLATE = (
 )
 
 CONTEXT_MESSAGE_LIMIT = 20
+
+# Short greetings and thanks need no retrieval, no extra model call and no
+# memory proposal. Longer or factual messages take the full path.
+_SIMPLE_WORDS = frozenset(
+    {
+        "hi", "hello", "hey", "hiya", "yo", "thanks", "thank", "you", "thx",
+        "ok", "okay", "sure", "great", "nice", "cool", "bye", "goodbye", "yes",
+        "no", "yep", "nope", "morning", "afternoon", "evening", "night", "good",
+        "how", "are", "doing", "whats", "up", "see", "later", "got", "it",
+        "alright", "fine", "hows",
+    }
+)
+_SIMPLE_PHRASES = frozenset(
+    {
+        "how are you", "how are you doing", "how is it going", "hows it going",
+        "whats up", "thank you", "thanks a lot", "thank you so much",
+        "good morning", "good afternoon", "good evening", "good night",
+        "see you", "see you later", "got it",
+    }
+)
+_PERSONAL_FACT_RE = re.compile(
+    r"\b(i am|i'm|i live|i work|i study|i like|i love|i prefer|i use|i have|"
+    r"i own|i want|i need|i plan|i usually|i always|i never|"
+    r"remember(?: that| this)?|note that|my name|my favou?rite|my birthday|"
+    r"my goal|my project|my job|my role)\b"
+)
+
+
+def is_lightweight_message(text: str) -> bool:
+    """True for short greetings, thanks and acknowledgements."""
+    cleaned = re.sub(r"[^a-z0-9'\s]", " ", (text or "").lower())
+    cleaned = " ".join(cleaned.replace("'", "").split())
+    if not cleaned or len(cleaned) > 80:
+        return False
+    if cleaned in _SIMPLE_PHRASES:
+        return True
+    words = cleaned.split()
+    if len(words) > 6:
+        return False
+    return all(word in _SIMPLE_WORDS for word in words)
+
+
+def should_extract_memory(text: str) -> bool:
+    """Only propose memories from statements of personal fact, not questions."""
+    stripped = (text or "").strip()
+    if is_lightweight_message(stripped) or stripped.endswith("?"):
+        return False
+    return bool(_PERSONAL_FACT_RE.search(stripped.lower()))
+
+
+# Strong references to best-effort background memory extraction tasks.
+_MEMORY_EXTRACTION_TASKS: set[asyncio.Task] = set()
 
 
 def _owner_timezone():
@@ -70,6 +124,7 @@ class ChatOrchestrator:
         user_message: str,
         model: str | None = None,
         stream: bool = False,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
     ) -> dict | AsyncGenerator[str, None]:
         conversations = ConversationRepository()
         messages = MessageRepository()
@@ -110,22 +165,24 @@ class ChatOrchestrator:
             db_session, conversation.id, limit=CONTEXT_MESSAGE_LIMIT
         )
 
-        # Only approved, unexpired memory reaches the model; the retrieval
-        # service already filters for that and never raises.
         system_prompt = await self._system_prompt(db_session)
-        memory_context = await build_memory_context(
-            owner_id, user_message, db_session
-        )
-        if memory_context:
-            system_prompt = f"{system_prompt}\n\n{memory_context}"
+        lightweight = is_lightweight_message(user_message)
+        if not lightweight:
+            # Only approved, unexpired memory reaches the model; the retrieval
+            # service already filters for that and never raises.
+            memory_context = await build_memory_context(
+                owner_id, user_message, db_session
+            )
+            if memory_context:
+                system_prompt = f"{system_prompt}\n\n{memory_context}"
 
-        # Grounded excerpts from the owner's own documents, cited by page.
-        doc_context = await build_document_context(
-            owner_id, user_message, db_session
-        )
-        if doc_context:
-            system_prompt = f"{system_prompt}\n\n{doc_context}"
-        logger.debug("Document context injected=%s", bool(doc_context))
+            # Grounded excerpts from the owner's own documents, cited by page.
+            doc_context = await build_document_context(
+                owner_id, user_message, db_session
+            )
+            if doc_context:
+                system_prompt = f"{system_prompt}\n\n{doc_context}"
+            logger.debug("Document context injected=%s", bool(doc_context))
 
         ollama_messages: list[dict] = [
             {"role": "system", "content": system_prompt}
@@ -145,9 +202,15 @@ class ChatOrchestrator:
                 conversation,
                 ollama_messages,
                 model_name,
+                session_factory=session_factory,
+                extract_memory=should_extract_memory(user_message),
             )
 
         result = await self.provider.generate(ollama_messages, model=model_name)
+        if not str(result.get("content") or "").strip():
+            raise ServiceUnavailableError(
+                "The local model returned an empty response. Try again."
+            )
 
         assistant = Message(
             conversation_id=conversation.id,
@@ -171,7 +234,8 @@ class ChatOrchestrator:
             conversation.model_name = result["model"]
         await db_session.commit()
 
-        await self._extract_memory(db_session, conversation.id, owner_id)
+        if should_extract_memory(user_message):
+            await self._extract_memory(db_session, conversation.id, owner_id)
 
         return {
             "conversation_id": conversation.id,
@@ -182,6 +246,39 @@ class ChatOrchestrator:
             "tool_calls": result["tool_calls"],
             "latency_ms": result["latency_ms"],
         }
+
+    def _schedule_memory_extraction(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        conversation_id: int,
+        owner_id: int,
+    ) -> None:
+        """Start extraction after the reply without holding the stream open."""
+        task = asyncio.create_task(
+            self._extract_memory_in_background(
+                session_factory, conversation_id, owner_id
+            )
+        )
+        _MEMORY_EXTRACTION_TASKS.add(task)
+        task.add_done_callback(_MEMORY_EXTRACTION_TASKS.discard)
+
+    async def _extract_memory_in_background(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        conversation_id: int,
+        owner_id: int,
+    ) -> None:
+        try:
+            async with session_factory() as session:
+                await self._extract_memory(session, conversation_id, owner_id)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:  # noqa: BLE001 - best effort only
+            logger.warning(
+                "Background memory extraction failed: conversation=%s error=%s",
+                conversation_id,
+                type(exc).__name__,
+            )
 
     async def _extract_memory(
         self,
@@ -231,6 +328,9 @@ class ChatOrchestrator:
         conversation: Conversation,
         ollama_messages: list[dict],
         model_name: str,
+        *,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
+        extract_memory: bool = True,
     ) -> AsyncGenerator[str, None]:
         """Relay model chunks, then persist the assembled assistant message."""
         messages = MessageRepository()
@@ -249,6 +349,10 @@ class ChatOrchestrator:
                 break
             chunks.append(chunk)
             yield chunk
+
+        if error_text is None and not chunks:
+            error_text = "[ERROR: The local model returned an empty response. Try again.]"
+            yield error_text
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         content = error_text if error_text is not None else "".join(chunks)
@@ -273,6 +377,9 @@ class ChatOrchestrator:
 
         yield "[DONE]"
 
-        # Runs after the final sentinel: the owner already has the answer, so a
-        # slow or failing extraction cannot delay or break it.
-        await self._extract_memory(db_session, conversation.id, owner_id)
+        # Runs after the final sentinel in the background: the owner already
+        # has the answer, so extraction must not hold the stream open.
+        if extract_memory and session_factory is not None:
+            self._schedule_memory_extraction(
+                session_factory, conversation.id, owner_id
+            )

@@ -122,7 +122,12 @@ class SecurityHeadersMiddleware:
                 for name, value in STATIC_HEADERS.items():
                     headers[name] = value
                 if is_api:
-                    headers["Cache-Control"] = "no-store"
+                    # Keep no-transform on streams so compression proxies do not
+                    # buffer SSE; no-store still applies to every API response.
+                    if "no-transform" in (headers.get("cache-control") or "").lower():
+                        headers["Cache-Control"] = "no-store, no-transform"
+                    else:
+                        headers["Cache-Control"] = "no-store"
                 if self.hsts:
                     for name, value in HSTS_HEADER.items():
                         headers[name] = value

@@ -303,6 +303,7 @@ async def _stream_chat(
                 message,
                 model=model,
                 stream=True,
+                session_factory=factory,
             )
         except RMatrixError as exc:
             yield f"data: [ERROR: {exc.message}]\n\n"
@@ -342,7 +343,8 @@ async def chat_in_conversation(
             ),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache",
+                # no-transform stops the Next.js proxy from gzip-buffering the SSE body.
+                "Cache-Control": "no-cache, no-transform",
                 "X-Accel-Buffering": "no",
             },
         )

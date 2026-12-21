@@ -681,6 +681,8 @@ async def test_orchestrator_extraction_failure_does_not_break_chat(
     monkeypatch.setattr(orchestrator_module, "extract_memory_candidates", _boom)
 
     async with session_factory() as session:
-        result = await ChatOrchestrator().chat(session, owner.id, None, "hello")
+        result = await ChatOrchestrator().chat(
+            session, owner.id, None, "I am a student at SSTC Bhilai."
+        )
 
     assert result["content"] == "ok"

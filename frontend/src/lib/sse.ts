@@ -100,16 +100,23 @@ export async function* readSseStream(
   const reader = body.getReader();
   const textDecoder = new TextDecoder();
   const decoder = createSseDecoder();
+  let finished = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        finished = true;
+        break;
+      }
       for (const event of decoder.push(textDecoder.decode(value, { stream: true }))) {
         yield event;
       }
     }
     for (const event of decoder.end()) yield event;
   } finally {
+    // Leaving early (for example after [DONE]) must close the body, not leave
+    // the request open on the server.
+    if (!finished) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
 }
