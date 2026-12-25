@@ -27,6 +27,8 @@ Instead of switching between disconnected tools, R Matrix creates a central work
 
 It combines a modern web interface with a Python backend and AI-powered capabilities, with an emphasis on privacy, workspace isolation and owner control.
 
+The Complete User Manual (PDF) and Project Brochure are available in the r-matrix/docs/ directory.
+Refer to these documents for a complete walkthrough of R Matrix, its features, architecture, and usage.
 ---
 
 ## ◈ THE EXPERIENCE
